@@ -1,0 +1,203 @@
+{
+  "device": "AMD Ryzen AI 5 430 / Radeon 840M / XDNA2 Krackan",
+  "reference": {
+    "engine": "ONWX 1.3.2, MTP enabled",
+    "prompt_tokens": 3072,
+    "completion_tokens": 800,
+    "decode_tps": 17.63957,
+    "wall_s": 52.94141,
+    "greedy_matching_tokens": 800,
+    "verifier_rows_per_batch": 2,
+    "draft_projection_vocab_size": 32768,
+    "target_decode_tps": 21.167484,
+    "input_ids_sha256": "626b27fa709719d92cc1b2fd0d4d10a322b562ca3ecadb581d3185915cf5c97a"
+  },
+  "llama_cpp": {
+    "build": "01d4e91",
+    "weights": "Qwen3.5-9B-Q4_0 GGUF with one built-in MTP layer",
+    "cpu_short": {
+      "prompt_tokens": 128,
+      "completion_tokens": 48,
+      "threads": 5,
+      "greedy": {"prefill_s": 4.667808, "decode_tps": 10.27024, "wall_s": 9.36429},
+      "mtp_3": {"prefill_s": 4.445627, "decode_tps": 6.77357, "wall_s": 11.54789, "accepted": 21, "drafted": 76, "matching_tokens": 48}
+    },
+    "cpu_long": {
+      "prompt_tokens": 3072,
+      "completion_tokens": 800,
+      "threads": 5,
+      "greedy": {"prefill_s": 102.810266, "decode_tps": 9.37207, "wall_s": 188.18379},
+      "mtp_2": {"prefill_s": 108.158432, "decode_tps": 7.70345, "wall_s": 212.05395, "accepted": 485, "drafted": 627, "first_differing_token": 38}
+    },
+    "vulkan": {
+      "prompt_tokens": 3072,
+      "completion_tokens": 128,
+      "device": "Radeon 840M",
+      "greedy": {"prefill_s": 32.359892, "decode_tps": 10.07888, "wall_s": 45.14472},
+      "mtp_2": {"prefill_s": 30.686284, "decode_tps": 9.75285, "wall_s": 43.83726, "accepted": 70, "drafted": 114, "first_differing_token": 6},
+      "mtp_5": {"prefill_s": 30.654571, "decode_tps": 5.64654, "wall_s": 53.34141, "accepted": 85, "drafted": 209, "first_differing_token": 46}
+    }
+  },
+  "native_mtp": {
+    "programs": 9,
+    "program_manifest_sha256": "6704c532dba3dfd5aa4056edb99501f9dedf63a4f6fe615ccb8ae1538232c42d",
+    "draft_tensors": 15,
+    "draft_weights_bytes": 140725848,
+    "draft_weights_sha256": "a3e5c976804a1213e0651200adb0cd6c6b625297ef8235a535e28c8efbf20b8e",
+    "minimum_sampled_row_cosine_to_source_bf16": 0.996911,
+    "offline_checks_passed": true,
+    "initial_npu_short_runs": {
+      "prompt_tokens": 128,
+      "completion_tokens": 24,
+      "draft_2": {"greedy_decode_tps": 3.57724, "mtp_decode_tps": 3.00115, "accepted": 0, "drafted": 42, "first_differing_token": 13, "verify_ms": 6133.4, "verify_percent": 83.0},
+      "draft_1": {"greedy_decode_tps": 3.58590, "mtp_decode_tps": 3.17062, "accepted": 0, "drafted": 22, "first_differing_token": 13, "verify_ms": 6195.3, "verify_percent": 88.9},
+      "system_boot_time_unchanged": true,
+      "long_run_gated_on_short_equivalence": true
+    },
+    "diagnostics": {
+      "stable_native_same_weights_and_128x24": {"decode_tps": 11.35045, "first_differing_token_from_mtp_engine_greedy": 4},
+      "serial_replay_on_rejection": {"decode_tps": 1.69302, "accepted": 0, "drafted": 42, "matching_tokens": 24},
+      "prefill_draft_depth_1": {"decode_tps": 3.72487, "accepted": 9, "drafted": 14, "first_differing_token": 4},
+      "full_commit_replay_first_mismatch": {"context_position": 130, "batch_token": 353, "serial_token": 7696, "serial_winner_logit_margin": 0.125},
+      "sample_verification_dispatch_ms": {"deltanet_24_layers": 182.177, "attention_8_layers": 64.937, "lm_head": 67.035},
+      "system_boot_time_unchanged": true
+    },
+    "exact_serial_attempt": {
+      "prompt_tokens": 128,
+      "completion_tokens": 24,
+      "greedy_decode_tps": 3.57,
+      "draft_depth": 1,
+      "prefill_draft": true,
+      "shared_head": false,
+      "mtp_completed": false,
+      "driver_error": "0xc01e0200: NPU hardware context instruction buffer allocation failed during device memory page-in",
+      "long_run_started": false,
+      "system_boot_time_unchanged": true
+    },
+    "shared_head_build": {
+      "offline_checks_passed": true,
+      "host_engine_sha256": "d3b630eb3395d824bbc8615eb24f1a06a5dac4dfd3c09c53f27d3bf9ff2b9d87",
+      "duplicate_device_weight_buffer_bytes": 1082916864,
+      "hardware_validated": false
+    },
+    "two_row_output_head": {
+      "rows_per_dispatch": 2,
+      "hidden_size": 4096,
+      "xclbin_sha256": "4bcab263f0b7c1a8b52e38870d7963c877e4c2fa32cf74809f8eb9e86376bbbf",
+      "offline_graph_shape_checked": true,
+      "hardware_validated": false
+    },
+    "two_row_verifier_package": {
+      "rows_per_dispatch": 2,
+      "max_draft_depth": 1,
+      "offline_checks_passed": true,
+      "program_manifest_sha256": "166c1a677c638eacb58dfdb25ffe1cb0ea8e08bae3ecdf513ebf0abd84e93baa",
+      "host_engine_sha256": "d4806e13ed5439a7841845330f08d9bd491be77282b7defad45134a555c32d2e",
+      "paired_device_programs": {
+        "attention_layer_2.xclbin": "0c367f3dc1c54fd3632449e9dd070fa4986ed899a4df2281a15be48ba774ee6c",
+        "deltanet_layer_2.xclbin": "5954652aaa0b871eca3d7b795db1b0698f6cebc89098a1ec1c3cbd74d561ed6c",
+        "lm_head_2.xclbin": "3fdb1c0016f7c088d9bb3691ed40c7b555aba23299cbd869a1caa9ae1e582b02"
+      },
+      "draft_projection_vocab_size": 248320,
+      "deltanet_state_commit": "host recurrence replay for the accepted prefix",
+      "hardware_validated": true,
+      "system_boot_time_unchanged": true,
+      "short_batch_run": {
+        "prompt_tokens": 128,
+        "completion_tokens": 24,
+        "greedy_decode_tps": 4.20817,
+        "mtp_decode_tps": 6.04628,
+        "accepted": 10,
+        "drafted": 12,
+        "first_differing_token": 4
+      },
+      "exact_runs": {
+        "short": {"prompt_tokens": 128, "completion_tokens": 24, "matching_tokens": 24, "greedy_decode_tps": 4.21157, "mtp_decode_tps": 3.66401, "accepted": 9, "drafted": 14},
+        "long": {"prompt_tokens": 3072, "completion_tokens": 800, "matching_tokens": 800, "greedy_decode_tps": 4.03099, "mtp_decode_tps": 3.04386, "greedy_wall_s": 207.99438, "mtp_wall_s": 272.72250, "accepted": 389, "drafted": 410}
+      },
+      "serial_replay_trace": {
+        "matching_tokens": 24,
+        "first_lane_0_difference": {"context": 128, "layer_index": 3, "layer_type": "attention", "different_channels": 1925, "max_abs_difference": 0.001953125},
+        "first_lane_1_difference": {"context": 130, "layer_index": 0, "layer_type": "DeltaNet", "different_channels": 759, "max_abs_difference": 0.0009765625}
+      },
+      "causal_tail_attention": {
+        "program_manifest_sha256": "1b1f6c1210da4ab5b9f6ae80e92ea24829bae2d142ac89bde93b6ae4be446504",
+        "attention_kernel_sha256": "758110bc563ea4fc8d6dfb428012c8c934f60a462db7bca3a3c8b4a3cc282ffd",
+        "short_greedy_decode_tps": 4.13339,
+        "short_mtp_decode_tps": 5.55889,
+        "accepted": 9,
+        "drafted": 13,
+        "first_differing_token": 4,
+        "lane_0_bf16_matching_layers": {"128": 32, "129": 32},
+        "lane_1_first_difference": {"context": 130, "layer_index": 0, "layer_type": "DeltaNet", "different_channels": 759, "max_abs_difference": 0.0009765625},
+        "first_replay_token_mismatch": {"context": 130, "batch_token": 7696, "serial_token": 353, "serial_winner_margin": 0.0},
+        "system_boot_time_unchanged": true
+      }
+    },
+    "fast_mtp4_package": {
+      "rows_per_dispatch": 4,
+      "max_draft_depth": 3,
+      "single_hw_context_switches": true,
+      "lm_head_quantization": "Q4_K",
+      "draft_projection_vocab_size": 32768,
+      "verify_chunk_layers": 16,
+      "deltanet_state_commit": "4-channel NPU S_out writeback into alternating 8-slot device ring (zero CPU fold)",
+      "attention_replay": "1x shared KV replay with 2-token packed full chunks and monotonic causal tail masking",
+      "program_manifest_sha256": "84e2b2811e318791b2f985deec85bf1c15b0acd2650ec834c70e26df6f200b08",
+      "host_engine_sha256": "03b6090bfad00d5f5ca9d81b4f9f4da46e97ba9231c4792eec333490b23779b4",
+      "runner_sha256": "c8a661a697b5c1a034895cc8a6d35ec2178b0a595847dd429f7afe64f27619a9",
+      "device_programs": {
+        "attention_prefill.xclbin": "ea5526bdbc224ff1552c9b1e9beb880186e9806f3e2403024c78968215b2e7f8",
+        "conv.xclbin": "653d0734a1bf47acdcb164c974c7abe68e73807858586cb25e78f5eb682ccc68",
+        "dequant_mm.xclbin": "31e39f2adeab4875f062f27b3e6d176f9fe9207c5cd4b1cb4148959cdbbd500d",
+        "GateDeltaNet_prefill.xclbin": "7ab06fd779a7119204cb64f8fb1462a17e678198d356189844baf3f10e3d5cf4",
+        "attention_layer_4.xclbin": "c7904f8141b25459deee555d4c65c777b81e427d5b93fb5ff288aac6905b8bf1",
+        "deltanet_layer_4.xclbin": "f4ffdbba9245a084932556bada4892a199cab538d4f6b9c175d2afb2f51005f2",
+        "lm_head_q4k_4.xclbin": "479736e1b7beaad265fa517068c28b25b11c4e28a7e264bafe6f9219b8c884be",
+        "MTP_layer_fast.xclbin": "7c5c203bc5f573db4a1a9a1c7c5b3e81c49f13b211f8f9044ffc0de366549495",
+        "qwen3_5_mtp.switches": "4a5ef895cc99d198e3863ba8a234bb61ac17a2141372352894ea663f6e959187"
+      },
+      "hardware_validated": true,
+      "system_boot_time_unchanged": true,
+      "acceptance_runs": {
+        "short": {
+          "prompt_tokens": 128,
+          "completion_tokens": 24,
+          "draft_depth": 3,
+          "matching_tokens": 24,
+          "greedy_prefill_s": 1.308325,
+          "greedy_decode_tps": 8.74920,
+          "greedy_wall_s": 3.93714,
+          "mtp_prefill_s": 1.324302,
+          "mtp_decode_tps": 19.10813,
+          "mtp_wall_s": 2.52798,
+          "mtp_cycles": 7,
+          "mtp_acceptance": 0.714286
+        },
+        "long": {
+          "prompt_tokens": 3072,
+          "completion_tokens": 800,
+          "draft_depth": 3,
+          "matching_tokens": 800,
+          "greedy_prefill_s": 9.434869,
+          "greedy_decode_tps": 8.65836,
+          "greedy_wall_s": 101.71563,
+          "mtp_prefill_s": 9.549124,
+          "mtp_decode_s": 34.26539,
+          "mtp_decode_tps": 23.31799,
+          "mtp_wall_s": 43.81452,
+          "mtp_cycles": 244,
+          "mtp_acceptance": 0.759234,
+          "phase_ms": {
+            "prime": 613.2,
+            "draft": 5964.4,
+            "verify": 27663.8,
+            "replay": 21.8
+          },
+          "decode_speedup_vs_onwx_1_3_2": 1.32191,
+          "wall_time_saved_vs_onwx_1_3_2_s": 9.12689
+        }
+      }
+    }
+  }
+}

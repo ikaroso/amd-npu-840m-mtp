@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ONWX-OPEN-SOURCE</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+    body { margin: 0; background: Canvas; color: CanvasText; }
+    main { box-sizing: border-box; min-height: 100dvh; max-width: 54rem; margin: auto; display: flex; flex-direction: column; padding: 1.5rem; }
+    header { display: flex; gap: 1rem; align-items: center; justify-content: space-between; border-bottom: 1px solid GrayText; padding-bottom: 1rem; }
+    h1 { font-size: 1rem; margin: 0 0 .3rem; }
+    #model, #status { color: GrayText; font-size: .875rem; overflow-wrap: anywhere; }
+    #messages { display: flex; flex: 1; flex-direction: column; gap: 1.2rem; padding: 2rem 0; }
+    article { max-width: 80%; overflow-wrap: anywhere; line-height: 1.6; white-space: pre-wrap; }
+    article[data-role="user"] { align-self: end; padding: .55rem .9rem; border-radius: .65rem; background: color-mix(in srgb, AccentColor 14%, Canvas); }
+    article[data-role="assistant"] { align-self: start; }
+    .meta { margin-top: .35rem; font-size: .8rem; color: GrayText; font-variant-numeric: tabular-nums; }
+    .metrics { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: .6rem 1.2rem; align-items: center; padding: .55rem .85rem; margin-top: .5rem; border-radius: .5rem; background: color-mix(in srgb, AccentColor 10%, Canvas); border: 1px solid color-mix(in srgb, AccentColor 30%, transparent); font-size: .875rem; font-variant-numeric: tabular-nums; }
+    .metrics b { font-weight: 600; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; font-size: .85rem; padding: .6rem 0; border-bottom: 1px solid color-mix(in srgb, GrayText 35%, transparent); }
+    .controls label { display: inline-flex; align-items: center; gap: .35rem; }
+    .controls input[type="number"] { width: 5rem; padding: .2rem .35rem; border: 1px solid GrayText; border-radius: .3rem; font: inherit; }
+    .controls input[type="text"] { flex: 1; min-width: 12rem; padding: .25rem .45rem; border: 1px solid GrayText; border-radius: .3rem; font: inherit; }
+    form { position: sticky; bottom: 0; padding: .65rem 0 .25rem; background: Canvas; }
+    textarea { box-sizing: border-box; width: 100%; padding: .85rem; border: 1px solid GrayText; border-radius: .65rem; resize: vertical; font: inherit; }
+    form div { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-top: .55rem; }
+    button { padding: .5rem .9rem; border: 1px solid GrayText; border-radius: .4rem; font: inherit; }
+    #send { background: AccentColor; color: AccentColorText; border-color: AccentColor; }
+    button:disabled { opacity: .5; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div><h1>ONWX-OPEN-SOURCE</h1><div id="model">正在加载模型列表</div></div>
+      <button id="clear" type="button">新对话</button>
+    </header>
+    <section class="controls" aria-label="生成参数">
+      <label>Max Tokens <input id="maxTokens" type="number" min="1" max="4096" value="512"></label>
+      <label><input id="thinking" type="checkbox"> 思考模式</label>
+      <label><input id="reusePrefix" type="checkbox" checked> 复用前缀缓存</label>
+      <label><input id="stopAtEos" type="checkbox" checked> 遇 EOS 停止</label>
+      <input id="systemPrompt" type="text" placeholder="可选 System 提示词（如：请用简洁中文回答）">
+    </section>
+    <section id="metrics" class="metrics" aria-live="polite">
+      <span>状态：<b id="mPhase">就绪</b></span>
+      <span>Prefill：<b id="mPrefill">--</b></span>
+      <span>Decode：<b id="mDecode">--</b></span>
+      <span>MTP 命中：<b id="mAccept">--</b></span>
+    </section>
+    <section id="messages" aria-label="对话"></section>
+    <form id="composer">
+      <textarea id="prompt" aria-label="消息" rows="3" placeholder="输入消息" required></textarea>
+      <div><span id="status" role="status"></span><button id="send" disabled>发送</button></div>
+    </form>
+  </main>
+  <script>
+    const form = document.getElementById('composer');
+    const prompt = document.getElementById('prompt');
+    const send = document.getElementById('send');
+    const status = document.getElementById('status');
+    const messages = document.getElementById('messages');
+    const clear = document.getElementById('clear');
+    const maxTokensInput = document.getElementById('maxTokens');
+    const thinkingInput = document.getElementById('thinking');
+    const reusePrefixInput = document.getElementById('reusePrefix');
+    const stopAtEosInput = document.getElementById('stopAtEos');
+    const systemPromptInput = document.getElementById('systemPrompt');
+    const mPhase = document.getElementById('mPhase');
+    const mPrefill = document.getElementById('mPrefill');
+    const mDecode = document.getElementById('mDecode');
+    const mAccept = document.getElementById('mAccept');
+    const history = [];
+    let model = '';
+    let active = false;
+
+    async function models() {
+      try {
+        const [mRes, cRes] = await Promise.all([fetch('/v1/models'), fetch('/v1/config')]);
+        if (!mRes.ok) throw new Error('无法获取模型列表');
+        const data = await mRes.json();
+        model = data.data[0].id;
+        let info = model;
+        if (cRes.ok) {
+          const cfg = await cRes.json();
+          if (cfg.default_max_tokens) maxTokensInput.value = cfg.default_max_tokens;
+          if (cfg.context) maxTokensInput.max = cfg.context;
+          info = `${model} · draft=${cfg.draft} · vocab=${cfg.draft_vocab} · chunk=${cfg.chunk_layers} · ctx=${cfg.context}`;
+        }
+        document.getElementById('model').textContent = info;
+        send.disabled = false;
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    }
+
+    function add(role, text) {
+      const el = document.createElement('article');
+      el.dataset.role = role;
+      el.textContent = text;
+      messages.appendChild(el);
+      return el;
+    }
+
+    function updateMetrics(t) {
+      if (!t) return;
+      if (t.phase === 'loading') {
+        mPhase.textContent = '加载模型中 (~35s)';
+        mPrefill.textContent = '--';
+        mDecode.textContent = '--';
+        mAccept.textContent = '--';
+      } else if (t.phase === 'prefill') {
+        mPhase.textContent = `Prefill 中 (${t.prompt_tokens} tok)`;
+        mPrefill.textContent = '计算中...';
+        mDecode.textContent = '--';
+        mAccept.textContent = '--';
+      } else if (t.phase === 'decode') {
+        mPhase.textContent = `生成中 (${t.generated_tokens} tok)`;
+        mPrefill.textContent = `${t.prefill_tps.toFixed(1)} tok/s (${t.prefill_s.toFixed(2)}s)`;
+        mDecode.textContent = t.generated_tokens > 1 ? `${t.decode_tps.toFixed(2)} tok/s (实时)` : '计算中...';
+      } else if (t.phase === 'done') {
+        mPhase.textContent = `完成 (${t.completion_tokens} tok)`;
+        const cNote = t.cached_prompt_tokens > 0 ? `, 缓存 ${t.cached_prompt_tokens}` : '';
+        mPrefill.textContent = `${t.prefill_tps.toFixed(1)} tok/s (${t.prefill_s.toFixed(2)}s${cNote})`;
+        mDecode.textContent = `${t.decode_tps.toFixed(2)} tok/s (${t.decode_s.toFixed(2)}s)`;
+        mAccept.textContent = t.mtp_draft_depth > 0 ? `${(t.mtp_acceptance * 100).toFixed(1)}%` : '关闭';
+      }
+    }
+
+    function formatTimings(t) {
+      if (!t) return '';
+      if (t.phase === 'loading') return '正在加载 NPU 模型（首次约 35 秒）...';
+      if (t.phase === 'prefill') return `Prefill 中（${t.prompt_tokens} tok）...`;
+      if (t.phase === 'decode') {
+        const dec = t.generated_tokens > 1 ? `${t.decode_tps.toFixed(2)} tok/s` : '...';
+        return `Prefill: ${t.prefill_tps.toFixed(1)} tok/s (${t.prefill_s.toFixed(2)}s) · 实时 Decode: ${dec} (${t.generated_tokens} tok)`;
+      }
+      if (t.phase === 'done') {
+        const cacheNote = t.cached_prompt_tokens > 0 ? `，缓存 ${t.cached_prompt_tokens}` : '';
+        const mtpNote = t.mtp_draft_depth > 0 ? ` · MTP 命中 ${(t.mtp_acceptance * 100).toFixed(1)}%` : '';
+        return `Prefill: ${t.prefill_tps.toFixed(1)} tok/s (${t.prefill_s.toFixed(2)}s, ${t.prompt_tokens} tok${cacheNote}) · Decode: ${t.decode_tps.toFixed(2)} tok/s (${t.decode_s.toFixed(2)}s, ${t.completion_tokens} tok)${mtpNote}`;
+      }
+      return '';
+    }
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const content = prompt.value.trim();
+      if (!content || active || !model) return;
+      active = true;
+      send.disabled = true;
+      clear.disabled = true;
+      prompt.value = '';
+      status.textContent = '正在准备请求...';
+      const request = {role: 'user', content};
+      const question = add('user', content);
+      const answer = add('assistant', '');
+      const answerBody = document.createElement('div');
+      const answerMeta = document.createElement('div');
+      answerMeta.className = 'meta';
+      answer.append(answerBody, answerMeta);
+      try {
+        const sys = systemPromptInput.value.trim();
+        const reqMessages = [...(sys ? [{role: 'system', content: sys}] : []), ...history, request];
+        const maxTokens = Math.max(1, parseInt(maxTokensInput.value, 10) || 512);
+        const response = await fetch('/v1/chat/completions', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            model,
+            messages: reqMessages,
+            max_tokens: maxTokens,
+            enable_thinking: thinkingInput.checked,
+            reuse_prefix: reusePrefixInput.checked,
+            stop_at_eos: stopAtEosInput.checked,
+            stream: true,
+            temperature: 0,
+            stream_options: {include_usage: true},
+          }),
+        });
+        if (!response.ok) throw new Error((await response.json()).detail || '请求失败');
+        const stream = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let pending = '';
+        let done = false;
+        let usage;
+        let timings;
+        try {
+          while (!done) {
+            const part = await stream.read();
+            if (part.done) break;
+            pending += part.value;
+            const events = pending.split('\n\n');
+            pending = events.pop();
+            for (const entry of events) {
+              if (!entry.startsWith('data: ')) continue;
+              if (entry === 'data: [DONE]') { done = true; break; }
+              const message = JSON.parse(entry.slice(6));
+              if (message.error) throw new Error(message.error.message);
+              if (message.usage) usage = message.usage;
+              if (message.timings) {
+                timings = message.timings;
+                updateMetrics(timings);
+                const line = formatTimings(timings);
+                status.textContent = line;
+                answerMeta.textContent = line;
+              }
+              const text = message.choices?.[0]?.delta?.content;
+              if (text) answerBody.textContent += text;
+            }
+          }
+        } finally {
+          await stream.cancel();
+        }
+        if (!done) throw new Error('生成中断');
+        history.push(request, {role: 'assistant', content: answerBody.textContent});
+        if (timings) {
+          updateMetrics(timings);
+          const line = formatTimings(timings);
+          status.textContent = line;
+          answerMeta.textContent = line;
+        } else {
+          status.textContent = usage ? `${usage.prompt_tokens} 输入 · ${usage.completion_tokens} 生成` : '';
+        }
+      } catch (error) {
+        question.remove();
+        answer.remove();
+        prompt.value = content;
+        status.textContent = error.message;
+      } finally {
+        active = false;
+        send.disabled = false;
+        clear.disabled = false;
+        prompt.focus();
+      }
+    });
+
+    clear.addEventListener('click', () => {
+      history.length = 0;
+      messages.replaceChildren();
+      status.textContent = '';
+      prompt.focus();
+    });
+    models();
+  </script>
+</body>
+</html>

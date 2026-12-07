@@ -1,0 +1,9 @@
+.build/
+.venv/
+__pycache__/
+*.py[cod]
+*.xclbin
+*.insts
+*.switches
+models/
+results/local/

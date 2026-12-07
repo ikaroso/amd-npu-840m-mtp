@@ -1,0 +1,74 @@
+{
+  "recorded": "2026-11-30",
+  "device": "AMD Ryzen AI 5 430 / XDNA2 Krackan",
+  "workload": {
+    "prompt_tokens": 3072,
+    "completion_tokens": 800,
+    "context_tokens": 4096,
+    "temperature": 0,
+    "input_ids_sha256": "626b27fa709719d92cc1b2fd0d4d10a322b562ca3ecadb581d3185915cf5c97a",
+    "kind": "raw input, fresh session, fixed-length generation",
+    "runs_per_engine": 1
+  },
+  "reference": {
+    "engine": "ONWX 1.3.2",
+    "weights": "Qwen3.5-9B-onwx int4",
+    "runs": [
+      {"mtp": false, "prefill_s": 7.03044, "decode_tps": 13.95269, "wall_s": 64.30215},
+      {"mtp": true, "prefill_s": 7.64496, "decode_tps": 17.63957, "wall_s": 52.94141}
+    ]
+  },
+  "candidate": {
+    "engine": "ONWX-OPEN-SOURCE source-built host engine",
+    "source_revision": "2a29fac1fafa02a3dc2ff659d0933663c9b60946",
+    "device_programs": "FastFlowLM v1.0.14 Windows reference XCLBINs",
+    "weights": "Qwen3.5-9B-NPU2 Q4NX",
+    "mtp": false,
+    "prefill_s": 6.35976,
+    "decode_tps": 11.12356,
+    "wall_s": 78.18930,
+    "load_s_excluded": 33.86014
+  },
+  "experimental_q4_head": {
+    "device_programs": "source-built Q4_K output head; remaining programs from the same reference package",
+    "prefill_s": 6.34314,
+    "decode_tps": 12.25586,
+    "wall_s": 71.53645,
+    "first_differing_output_token": 7
+  },
+  "all_source_rebuilt_weights": {
+    "device_programs": "six locally built source kernels, including fixed DeltaNet",
+    "weights": "Q4NX rebuilt from the local Q4_0 GGUF via Q4_K main projections and Q8_0 DeltaNet projections",
+    "kernel_manifest_sha256": "23fecfaed8f2878f6bd512de4d9ab340591b8fed5b569f7ca25637ddca6149c",
+    "mtp": false,
+    "prefill_s": 6.2474068,
+    "decode_tps": 11.347464515995588,
+    "wall_s": 76.659612,
+    "load_s_excluded": 22.229242,
+    "system_boot_time_unchanged": true
+  },
+  "all_source_rebuilt_q4_head": {
+    "device_programs": "same source package with a source-built Q4_K output head enabled",
+    "weights": "same rebuilt Q4NX, with the output head requantized at load",
+    "kernel_manifest_sha256": "c028fc4b6ea2b0653b5a506f5f5de1154b852bc897d37d084692198bc4d4e760",
+    "mtp": false,
+    "prefill_s": 6.1951703,
+    "decode_tps": 12.419022610175148,
+    "wall_s": 70.5319563,
+    "load_s_excluded": 37.5054713,
+    "first_differing_output_token_from_q8_head": 156,
+    "system_boot_time_unchanged": true
+  },
+  "all_source_rebuilt_q4_head_with_decode_switches": {
+    "device_programs": "source-built layer and Q4_K output head with control-packet switches in one context",
+    "weights": "same rebuilt Q4NX and Q4_K output head",
+    "kernel_manifest_sha256": "fe6316c00f41698366d5ac193062d238be649fabd8c453ab127106fc9d944e92",
+    "mtp": false,
+    "prefill_s": 6.2002273,
+    "decode_tps": 12.328109717806528,
+    "wall_s": 71.011461,
+    "load_s_excluded": 36.9008975,
+    "output_tokens_matching_separate_contexts": 800,
+    "system_boot_time_unchanged": true
+  }
+}

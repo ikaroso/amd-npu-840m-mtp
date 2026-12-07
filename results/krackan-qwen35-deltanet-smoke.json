@@ -1,0 +1,20 @@
+{
+  "date_local": "2026-11-30",
+  "device": "AMD Ryzen AI 5 430 (XDNA2)",
+  "xrt_runtime": "2.19",
+  "model": "Qwen3.5-9B-NPU2",
+  "weights": "cached FastFlowLM Q4NX control",
+  "device_programs": "source-built GateDeltaNet_prefill.xclbin; other programs from FastFlowLM 1.0.14",
+  "deltanet_sha256": "cb474e5ab35a5c015476867e0758f6f1b8902349ecc5a93c06372c4ae0e54245",
+  "input_sha256": "b9c1c33f30d5cef0d3b18005d8f97294d371b4bb9f1305f412c9972b1ff54ae9",
+  "prompt_tokens": 512,
+  "context_tokens": 4096,
+  "completion_tokens": 2,
+  "token_ids": [3449, 380],
+  "prefill_s": 1.3315553,
+  "decode_s": 0.0854634,
+  "wall_s": 1.4170187,
+  "load_s": 15.5841405,
+  "runner_exit_code": 0,
+  "system_boot_time_unchanged": true
+}
