@@ -1,0 +1,117 @@
+{
+  "generated_at": "2026-12-07T15:08:56+08:00",
+  "device": "AMD Ryzen AI 5 430 / XDNA2 Krackan / 16 GB DDR5-5600 / XRT 2.19.0",
+  "model": "Qwen3.5-9B (rebuilt Q4NX + model.mtp.q4nx)",
+  "context_length": 8192,
+  "target_prompt_tokens": 7168,
+  "target_output_tokens": 800,
+  "dataset": {
+    "name": "7K 真实代码与文档综合架构评审（README + engine_router.py + fast_mtp4_runtime.hpp + 6 问）",
+    "prompt_tokens": 7168,
+    "input_sha256": "af4d6d736c614cc858a1528a2c3f4c4d56bded74bc353c684251d89c0b412a41",
+    "sources": [
+      "README.md (partial)",
+      "scripts/engine_router.py (full)",
+      "native/mtp_fast4/fast_mtp4_runtime.hpp (full)"
+    ]
+  },
+  "configs": {
+    "greedy": {
+      "engine_mode": "plain",
+      "engine_label": "单行高速引擎 (无MTP, L=1 Q4_K单上下文)",
+      "program_root": "source-programs-switch-test",
+      "auto_reason": "draft=0 -> L=1 fast engine",
+      "load_s": 36.148,
+      "draft": 0,
+      "draft_vocab": 0,
+      "run": {
+        "prompt_tokens": 7168,
+        "completion_tokens": 800,
+        "prefill_s": 14.3988,
+        "prefill_tps": 497.82,
+        "decode_s": 70.828,
+        "decode_tps": 11.28,
+        "external_decode_tps": 11.28,
+        "wall_s": 85.2269,
+        "external_wall_s": 85.2427,
+        "mtp_draft_depth": 0,
+        "mtp_cycles": 0,
+        "mtp_acceptance": 0.0,
+        "phases": {},
+        "output_preview": "以下是基于提供的三份 ONWX-OPEN-SOURCE 项目资料（README.md、engine_router.py、fast_mtp4_runtime.hpp）对六个工程评审问题的详细回答：\n\n### 1. 【早期硬件故障复盘】\n根据资料一（README.md）中关于“本机进展”的描述：\n*   **RTP 地址与宿主写入地址**：在旧包（2026-11-30 出现故障的版本）的 DeltaNet 编译产物中，32 个计算核的运行参数缓冲区（RTP）被放置在 **`43008`**，而宿主（CPU）的写入地址为 **`48128`**。\n*   **修复方案**：新包（-FastMtp4 原生 9B MTP 包）已针对此问题进行了修复。具体方案包括：**固定写入地址**（不再依赖旧版动态计算或错误的偏移量）并**逐核校验同步锁**。这一改进使得单换 DeltaNet 和六内核联测均能正"
+      }
+    },
+    "mtp_32k": {
+      "engine_mode": "mtp",
+      "engine_label": "FastMtp4 (draft=3, 32K)",
+      "program_root": "source-programs-mtp-fast",
+      "auto_reason": "MTP enabled with model.mtp.q4nx",
+      "load_s": 35.958,
+      "draft": 3,
+      "draft_vocab": 32768,
+      "run": {
+        "prompt_tokens": 7168,
+        "completion_tokens": 800,
+        "prefill_s": 17.6927,
+        "prefill_tps": 405.14,
+        "decode_s": 60.1812,
+        "decode_tps": 13.28,
+        "external_decode_tps": 13.28,
+        "wall_s": 77.8739,
+        "external_wall_s": 77.8833,
+        "mtp_draft_depth": 3,
+        "mtp_cycles": 424,
+        "mtp_acceptance": 0.295,
+        "phases": {
+          "prime_ms": 1238.0,
+          "draft_ms": 10522.0,
+          "verify_ms": 48382.8,
+          "replay_ms": 10.5
+        },
+        "output_preview": "以下是基于提供的三份 ONWX-OPEN-SOURCE 项目资料（README.md、engine_router.py、fast_mtp4_runtime.hpp）对六个工程评审问题的详细回答：\n\n### 1. 【早期硬件故障复盘】\n根据资料一（README.md）中关于“本机进展”的描述：\n*   **RTP 地址与宿主写入地址**：旧包（LegacyRunlist）的 DeltaNet 编译产物将 32 个计算核的运行参数缓冲区（RTP）地址放在 **`43008`**，而宿主（Host）写入该缓冲区的地址为 **`48128`**。\n*   **修复方案**：新包（New Package）已修复此问题，具体方案为**固定写入地址**并**逐核校验同步锁**。这一改进使得单换 DeltaNet 和六内核联测均能正常结束，系统未再出现重启。\n\n### 2. 【权重与输出头演进】\n根据资料"
+      }
+    },
+    "mtp_248k": {
+      "engine_mode": "mtp",
+      "engine_label": "FastMtp4 (draft=3, 全词表248K)",
+      "program_root": "source-programs-mtp-fast",
+      "auto_reason": "MTP enabled with model.mtp.q4nx",
+      "load_s": 35.88,
+      "draft": 3,
+      "draft_vocab": 248320,
+      "run": {
+        "prompt_tokens": 7168,
+        "completion_tokens": 800,
+        "prefill_s": 18.1311,
+        "prefill_tps": 395.34,
+        "decode_s": 46.7907,
+        "decode_tps": 17.08,
+        "external_decode_tps": 17.08,
+        "wall_s": 64.9218,
+        "external_wall_s": 64.9316,
+        "mtp_draft_depth": 3,
+        "mtp_cycles": 277,
+        "mtp_acceptance": 0.6289,
+        "phases": {
+          "prime_ms": 1273.5,
+          "draft_ms": 13708.6,
+          "verify_ms": 31784.3,
+          "replay_ms": 4.3
+        },
+        "output_preview": "以下是基于提供的三份 ONWX-OPEN-SOURCE 项目资料（README.md、engine_router.py、fast_mtp4_runtime.hpp）对六个工程评审问题的详细回答：\n\n### 1. 【早期硬件故障复盘】\n根据资料一（README.md）中关于“本机进展”的描述：\n*   **RTP 地址与宿主写入地址**：旧包（LegacyRunlist）的 DeltaNet 编译产物将 32 个计算核的运行参数缓冲区（RTP）地址放在 **`43008`**，而宿主（Host）写入该缓冲区的地址为 **`48128`**。\n*   **修复方案**：新包（New Package）已修复此问题，具体方案为**固定写入地址**并**逐核校验同步锁**。这一改进使得单换 DeltaNet 和六内核联测均能正常结束，系统未再出现重启。\n\n### 2. 【权重与输出头演进】\n根据资料"
+      }
+    }
+  },
+  "token_parity": {
+    "mtp_32k_vs_mtp_248k": {
+      "exact_match": true,
+      "matching_prefix": 800,
+      "total": 800
+    },
+    "greedy_l1_vs_mtp_32k": {
+      "exact_match": false,
+      "matching_prefix": 79,
+      "total": 800
+    }
+  }
+}

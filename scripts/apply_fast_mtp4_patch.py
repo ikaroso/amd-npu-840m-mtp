@@ -2216,6 +2216,533 @@ def patch_engine_cpp(engine: Path) -> None:
         """const int k = std::min(max_draft, spec_mod->max_steps());""",
         """const int k = std::min({max_draft, spec_mod->max_steps(), q38npu::npu_lm_head_8::ROWS - 1});""",
     )
+    # Parallelize final-layer RMSNorm capture into mtp_hist over the whole prompt window.
+    replace_once(
+        cpp,
+        """    for (int t = 0; t < n; t++)
+        cpu_ref::rms_norm(pre_norm + (size_t)t * D, final_norm_w.data(),
+                          (int)D, mtp_hist.data() + at + (size_t)t * D,
+                          desc.rms_eps);""",
+        """#pragma omp parallel for schedule(static) if ((size_t)n * D >= q38npu::host_par_min())
+    for (int t = 0; t < n; t++)
+        cpu_ref::rms_norm(pre_norm + (size_t)t * D, final_norm_w.data(),
+                          (int)D, mtp_hist.data() + at + (size_t)t * D,
+                          desc.rms_eps);""",
+    )
+
+
+def patch_prefill_fast(engine: Path) -> None:
+    """Accelerate FastMtp4 prefill with ZERO floating-point arithmetic changes (100% bit-identical):
+    1. Enable multi-threaded host marshalling/norms by default on Windows (MSVC OpenMP).
+    2. Overlap per-tile alpha_beta + gates behind DeltaNet qkv_z NPU tiles, and per-tile
+       q_norm/k_norm/RoPE behind Attention qkv_z NPU tiles (keeping 512-row slices hot in L3 cache).
+    3. Hide MLP unweave bubbles behind the next tile's upgate dispatch (3-deep single-stream pipeline).
+    4. Skip redundant L<=8064 zz_c_/core_c_ memcpy and use ranged KV cache sync in append_rows.
+    """
+    # 1. common/host_par.hpp: enable host threading by default on Windows.
+    host_par = engine / "common/host_par.hpp"
+    replace_once(
+        host_par,
+        """        const bool passive = (wp && (wp[0] == 'p' || wp[0] == 'P')) ||
+                             (sc && std::strcmp(sc, "0") == 0);
+        return passive ? ON : OFF;""",
+        """#ifdef _WIN32
+        (void)wp;
+        (void)sc;
+        return ON;
+#else
+        const bool passive = (wp && (wp[0] == 'p' || wp[0] == 'P')) ||
+                             (sc && std::strcmp(sc, "0") == 0);
+        return passive ? ON : OFF;
+#endif""",
+    )
+
+    # 2. speculate/npu/proj_op.hpp: run_tiles_overlap for per-tile CPU/NPU overlap.
+    proj_op_h = engine / "speculate/npu/proj_op.hpp"
+    replace_once(
+        proj_op_h,
+        """    template <class Consume>
+    void run_tiles(const float* x, int L, buffer<u8>& w, Consume&& consume) {
+        if (L <= 0) return;""",
+        """    template <class Consume, class DuringTile>
+    void run_tiles_overlap(const float* x, int L, buffer<u8>& w,
+                           Consume&& consume, DuringTile&& during_tile) {
+        if (L <= 0) return;
+        if (L <= ROWS || !pipeline_enabled()) {
+            for (int t = 0; t < L; t += ROWS) {
+                const int rows = (L - t) < ROWS ? (L - t) : ROWS;
+                _stage_rows(x + (size_t)t * Din_, rows);
+                dispatch_staged(rows, w);
+                during_tile(t, rows);
+                consume(finish(), rows, t);
+            }
+            return;
+        }
+
+        _ensure_pipelined();
+        const int first = ROWS < L ? ROWS : L;
+        _stage_rows(x, first);
+        dispatch_staged(first, w);
+
+        for (int t = 0; t < L; t += ROWS) {
+            const int rows = (L - t) < ROWS ? (L - t) : ROWS;
+            const int nt   = t + ROWS;
+            const int next = nt < L ? ((L - nt) < ROWS ? (L - nt) : ROWS) : 0;
+
+            during_tile(t, rows);
+            if (next) _stage_rows(x + (size_t)nt * Din_, next);
+
+            const bf16* out = finish();
+            if (next) dispatch_staged(next, w);
+
+            consume(out, rows, t);
+        }
+    }
+
+    template <class Consume>
+    void run_tiles(const float* x, int L, buffer<u8>& w, Consume&& consume) {
+        if (L <= 0) return;""",
+    )
+
+    # 3. common/cpu_ref_delta_net_layer.{hpp,cpp}: per-tile alpha_beta_gates_slice (bit-identical).
+    dn_h = engine / "common/cpu_ref_delta_net_layer.hpp"
+    replace_once(
+        dn_h,
+        """    /// beta = sigmoid(bb); alpha = exp(ssm_a * softplus(aa + dt_bias)).
+    /// \\param alpha,beta [L][v_heads] out, resized here
+    void gates(const float* aa, const float* bb, int L,
+               std::vector<float>& alpha, std::vector<float>& beta) const;""",
+        """    /// beta = sigmoid(bb); alpha = exp(ssm_a * softplus(aa + dt_bias)).
+    /// \\param alpha,beta [L][v_heads] out, resized here
+    void gates(const float* aa, const float* bb, int L,
+               std::vector<float>& alpha, std::vector<float>& beta) const;
+
+    /// Per-tile alpha_beta + gates writing directly into caller-provided [L][v_heads] slices.
+    void alpha_beta_gates_slice(const float* xn, int L,
+                                std::vector<float>& aa, std::vector<float>& bb,
+                                float* alpha_out, float* beta_out) const;""",
+    )
+    dn_c = engine / "common/cpu_ref_delta_net_layer.cpp"
+    replace_once(
+        dn_c,
+        """void delta_net_layer::gates(const float* aa, const float* bb, int L,
+                            std::vector<float>& alpha,
+                            std::vector<float>& beta) const {
+    const int NV = g_.v_heads;
+    alpha.resize(static_cast<size_t>(L) * NV);   // the (t, h) loop covers both
+    beta .resize(static_cast<size_t>(L) * NV);
+    // The narrowest of the three: NV is the v-head count, so this is `L x 32`
+    // where the norms are `L x 5120`. The shared gate therefore keeps it serial
+    // at every window length the runtime actually chunks at, which is the right
+    // answer -- the pragma is here so it scales with the others if NV or the
+    // chunk size moves, not because it is currently worth anything.
+#pragma omp parallel for schedule(static) \\
+    if (static_cast<size_t>(L) * NV >= q38npu::host_par_min())
+    for (int t = 0; t < L; t++)
+        for (int h = 0; h < NV; h++) {
+            const size_t i = static_cast<size_t>(t) * NV + h;
+            beta[i]  = sigmoidf_(bb[i]);
+            alpha[i] = std::exp(w_.ssm_a[h] * softplusf_(aa[i] + w_.dt_bias[h]));
+        }
+}""",
+        """void delta_net_layer::gates(const float* aa, const float* bb, int L,
+                            std::vector<float>& alpha,
+                            std::vector<float>& beta) const {
+    const int NV = g_.v_heads;
+    alpha.resize(static_cast<size_t>(L) * NV);   // the (t, h) loop covers both
+    beta .resize(static_cast<size_t>(L) * NV);
+#pragma omp parallel for schedule(static) \\
+    if (static_cast<size_t>(L) * NV >= q38npu::host_par_min())
+    for (int t = 0; t < L; t++)
+        for (int h = 0; h < NV; h++) {
+            const size_t i = static_cast<size_t>(t) * NV + h;
+            beta[i]  = sigmoidf_(bb[i]);
+            alpha[i] = std::exp(w_.ssm_a[h] * softplusf_(aa[i] + w_.dt_bias[h]));
+        }
+}
+
+void delta_net_layer::alpha_beta_gates_slice(const float* xn, int L,
+                                             std::vector<float>& aa,
+                                             std::vector<float>& bb,
+                                             float* alpha_out,
+                                             float* beta_out) const {
+    const int D  = g_.model_dim;
+    const int NV = g_.v_heads;
+    aa.resize(static_cast<size_t>(L) * NV);
+    bb.resize(static_cast<size_t>(L) * NV);
+    dense_matmul(w_.alpha_w.data(), NV, D, xn, L, aa.data());
+    dense_matmul(w_.beta_w .data(), NV, D, xn, L, bb.data());
+#pragma omp parallel for schedule(static) \\
+    if (static_cast<size_t>(L) * NV >= q38npu::host_par_min())
+    for (int t = 0; t < L; t++)
+        for (int h = 0; h < NV; h++) {
+            const size_t i = static_cast<size_t>(t) * NV + h;
+            beta_out[i]  = sigmoidf_(bb[i]);
+            alpha_out[i] = std::exp(w_.ssm_a[h] * softplusf_(aa[i] + w_.dt_bias[h]));
+        }
+}""",
+    )
+
+    # 4. common/cpu_ref_attention_layer.hpp: per-tile qkv_post_rope_slice (bit-identical).
+    attn_ref = engine / "common/cpu_ref_attention_layer.hpp"
+    replace_once(
+        attn_ref,
+        """    void qkv_post_rope(const float* qg, float* kk, int L,
+                       const float* cos, const float* sin,
+                       std::vector<float>& qh) const {
+        // DQ == NUM_ATTN_HEADS * HEAD_DIM, so the per-head rms_norm below
+        // covers every element of every row.
+        qh.resize((size_t)L * DQ);
+        // `kk` is normed and rotated in place, but strictly within row `t` --
+        // no iteration reads another's row, so this is as independent as the
+        // three stages that write a fresh output.
+#pragma omp parallel for schedule(static) \\
+    if ((size_t)L * DQ >= q38npu::host_par_min())
+        for (int t = 0; t < L; t++) {
+            for (int h = 0; h < NUM_ATTN_HEADS; h++)
+                rms_norm(qg + (size_t)t * 2 * DQ + h * HEAD_DIM,
+                         w_.q_norm.data(), HEAD_DIM,
+                         qh.data() + (size_t)t * DQ + h * HEAD_DIM);
+            for (int h = 0; h < NUM_KV_HEADS; h++) {
+                float tmp[HEAD_DIM];
+                float* dst = kk + (size_t)t * DKV + h * HEAD_DIM;
+                rms_norm(dst, w_.k_norm.data(), HEAD_DIM, tmp);
+                std::memcpy(dst, tmp, sizeof tmp);
+            }
+            for (int h = 0; h < NUM_ATTN_HEADS; h++)
+                rope(qh.data() + (size_t)t * DQ + h * HEAD_DIM,
+                     cos + (size_t)t * ROPE_DIM, sin + (size_t)t * ROPE_DIM);
+            for (int h = 0; h < NUM_KV_HEADS; h++)
+                rope(kk + (size_t)t * DKV + h * HEAD_DIM,
+                     cos + (size_t)t * ROPE_DIM, sin + (size_t)t * ROPE_DIM);
+        }
+    }""",
+        """    void qkv_post_rope_slice(const float* qg, float* kk, int L,
+                             const float* cos, const float* sin,
+                             float* qh) const {
+#pragma omp parallel for schedule(static) \\
+    if ((size_t)L * DQ >= q38npu::host_par_min())
+        for (int t = 0; t < L; t++) {
+            for (int h = 0; h < NUM_ATTN_HEADS; h++)
+                rms_norm(qg + (size_t)t * 2 * DQ + h * HEAD_DIM,
+                         w_.q_norm.data(), HEAD_DIM,
+                         qh + (size_t)t * DQ + h * HEAD_DIM);
+            for (int h = 0; h < NUM_KV_HEADS; h++) {
+                float tmp[HEAD_DIM];
+                float* dst = kk + (size_t)t * DKV + h * HEAD_DIM;
+                rms_norm(dst, w_.k_norm.data(), HEAD_DIM, tmp);
+                std::memcpy(dst, tmp, sizeof tmp);
+            }
+            for (int h = 0; h < NUM_ATTN_HEADS; h++)
+                rope(qh + (size_t)t * DQ + h * HEAD_DIM,
+                     cos + (size_t)t * ROPE_DIM, sin + (size_t)t * ROPE_DIM);
+            for (int h = 0; h < NUM_KV_HEADS; h++)
+                rope(kk + (size_t)t * DKV + h * HEAD_DIM,
+                     cos + (size_t)t * ROPE_DIM, sin + (size_t)t * ROPE_DIM);
+        }
+    }
+
+    void qkv_post_rope(const float* qg, float* kk, int L,
+                       const float* cos, const float* sin,
+                       std::vector<float>& qh) const {
+        qh.resize((size_t)L * DQ);
+        qkv_post_rope_slice(qg, kk, L, cos, sin, qh.data());
+    }""",
+    )
+
+    # 5. prefill/npu/delta_proj.hpp: qkv_z_to_bo_overlap + zero-bubble 3-deep MLP pipeline.
+    dproj = engine / "prefill/npu/delta_proj.hpp"
+    replace_once(
+        dproj,
+        """    void qkv_z_to_bo(const float* xn, int L, buffer<u8>& w,
+                     buffer<bf16>& dst, size_t dst_row_offset,
+                     std::vector<float>& zz) {""",
+        """    template <class DuringTile>
+    void qkv_z_to_bo_overlap(const float* xn, int L, buffer<u8>& w,
+                             buffer<bf16>& dst, size_t dst_row_offset,
+                             std::vector<float>& zz, DuringTile&& during_tile) {
+        const size_t W  = (size_t)t_.QKVZ_OUT();
+        const size_t CD = (size_t)t_.conv_dim, DV = (size_t)t_.DV;
+        if (dst.size() < (dst_row_offset + (size_t)L) * CD)
+            throw std::runtime_error(
+                "delta_proj::qkv_z_to_bo: destination holds " +
+                std::to_string(dst.size()) + " elements, " +
+                std::to_string((dst_row_offset + (size_t)L) * CD) +
+                " needed -- qkv_in() was called with a different L");
+
+        PROF8_Z0();
+        zz.resize((size_t)L * DV);
+        PROF8_Z1();
+        qkvz_->run_tiles_overlap(xn, L, w, [&](const bf16* y, int rows, int t) {
+            PROF8_S0();
+#pragma omp parallel for schedule(static) if ((size_t)rows * W >= host_par_min())
+            for (int r = 0; r < rows; r++) {
+                const bf16* yr = y + (size_t)r * W;
+                std::memcpy(dst.data() + (dst_row_offset + t + r) * CD, yr,
+                            CD * sizeof(bf16));
+                float* zr = zz.data() + (size_t)(t + r) * DV;
+                q38simd::bf16_to_f32(zr, yr + CD, DV);
+            }
+            PROF8_S1();
+        }, std::forward<DuringTile>(during_tile));
+    }
+
+    void qkv_z_to_bo(const float* xn, int L, buffer<u8>& w,
+                     buffer<bf16>& dst, size_t dst_row_offset,
+                     std::vector<float>& zz) {""",
+    )
+    mlp_pipe_old = """        upgate_->_ensure_pipelined();
+        const int first = R < L ? R : L;
+        upgate_->_stage_rows(hn, first);
+        upgate_->dispatch_staged(first, w);
+
+        for (int t = 0; t < L; t += R) {
+            const int rows = (L - t) < R ? (L - t) : R;
+            const int nt   = t + R;
+            const int next = nt < L ? ((L - nt) < R ? (L - nt) : R) : 0;
+
+            const bf16* u = upgate_->finish();          // upgate(t) lands
+            unweave(u, down_->stage(rows), rows);       // device idle: the dep
+            down_->dispatch_staged(rows, w);            // device: down(t)
+
+            // upgate(t+1)'s x staging, under down(t).
+            if (next) upgate_->_stage_rows(hn + (size_t)nt * D, next);
+
+            const bf16* dy = down_->finish();           // down(t) lands
+            if (next) upgate_->dispatch_staged(next, w);  // device: upgate(t+1)
+
+            // down(t)'s widen, under upgate(t+1).
+            down_->_widen(dy, rows, y + (size_t)t * D,
+                          resid ? resid + (size_t)t * D : nullptr);
+        }"""
+    mlp_pipe_new = """        // 3-deep single-stream pipeline: dispatch upgate(tile+1) BEFORE unweaving tile,
+        // hiding both widen(tile-1) and unweave(tile) under upgate(tile+1) with zero extra BOs.
+        upgate_->_ensure_pipelined();
+        const int n_tiles = (L + R - 1) / R;
+        auto tile_rows = [&](int tile) -> int {
+            const int rem = L - tile * R;
+            return rem < R ? rem : R;
+        };
+        const int rows0 = tile_rows(0);
+        const int rows1 = tile_rows(1);
+        upgate_->_stage_rows(hn, rows0);
+        upgate_->dispatch_staged(rows0, w);
+        upgate_->_stage_rows(hn + (size_t)R * D, rows1);
+        const bf16* u0 = upgate_->finish();
+        upgate_->dispatch_staged(rows1, w);
+        unweave(u0, down_->stage(rows0), rows0);
+
+        for (int tile = 0; tile < n_tiles; tile++) {
+            const int rows  = tile_rows(tile);
+            const int rowsN = (tile + 1 < n_tiles) ? tile_rows(tile + 1) : 0;
+            const int rows2 = (tile + 2 < n_tiles) ? tile_rows(tile + 2) : 0;
+
+            const bf16* u_next = rowsN ? upgate_->finish() : nullptr;
+            down_->dispatch_staged(rows, w);
+
+            if (rows2) upgate_->_stage_rows(hn + (size_t)(tile + 2) * R * D, rows2);
+
+            const bf16* dy = down_->finish();
+            if (rows2) upgate_->dispatch_staged(rows2, w);
+
+            down_->_widen(dy, rows, y + (size_t)tile * R * D,
+                          resid ? resid + (size_t)tile * R * D : nullptr);
+            if (rowsN) unweave(u_next, down_->stage(rowsN), rowsN);
+        }"""
+    replace_once(dproj, mlp_pipe_old, mlp_pipe_new)
+
+    # 6. prefill/npu/prefill_proj.hpp: qkv_z_post + zero-bubble 3-deep MLP pipeline.
+    pproj = engine / "prefill/npu/prefill_proj.hpp"
+    replace_once(
+        pproj,
+        """    void qkv_z(const float* xn, int L, buffer<u8>& w,
+               std::vector<float>& kk, std::vector<float>& vv,
+               std::vector<float>& qg) {""",
+        """    template <class PostTile>
+    void qkv_z_post(const float* xn, int L, buffer<u8>& w,
+                    std::vector<float>& kk, std::vector<float>& vv,
+                    std::vector<float>& qg, PostTile&& post_tile) {
+        const size_t W  = (size_t)QKVZ_OUT();
+        const size_t DQ = (size_t)t_.DQ, DK = (size_t)t_.DK, DV = (size_t)t_.DV;
+
+        PROF8_Z0();
+        kk.resize((size_t)L * DK);
+        vv.resize((size_t)L * DV);
+        qg.resize((size_t)L * 2 * DQ);
+        PROF8_Z1();
+
+        qkvz_->run_tiles(xn, L, w, [&](const bf16* y, int rows, int t) {
+            PROF8_S0();
+#pragma omp parallel for schedule(static) if ((size_t)rows * W >= host_par_min())
+            for (int r = 0; r < rows; r++) {
+                const bf16* src = y + (size_t)r * W;
+                const size_t row = (size_t)(t + r);
+                float* qgr = qg.data() + row * 2 * DQ;
+                float* kr  = kk.data() + row * DK;
+                float* vr  = vv.data() + row * DV;
+                q38simd::bf16_to_f32(qgr,      src,                     DQ);
+                q38simd::bf16_to_f32(kr,       src + DQ,                DK);
+                q38simd::bf16_to_f32(vr,       src + DQ + DK,           DV);
+                q38simd::bf16_to_f32(qgr + DQ, src + DQ + DK + DV,      DQ);
+            }
+            PROF8_S1();
+            post_tile(t, rows);
+        });
+    }
+
+    void qkv_z(const float* xn, int L, buffer<u8>& w,
+               std::vector<float>& kk, std::vector<float>& vv,
+               std::vector<float>& qg) {""",
+    )
+    replace_once(pproj, mlp_pipe_old, mlp_pipe_new)
+
+    # 7. prefill/prefill_cpu.hpp: per-tile overlap for both attention (qkv_post_rope) and
+    #    DeltaNet (alpha_beta + gates), plus zero-copy DN_WINDOW path.
+    pcpu = engine / "prefill/prefill_cpu.hpp"
+    replace_once(
+        pcpu,
+        """        proj->qkv_z(xn_.data(), L, w, kk_, vv_, qg_);
+
+        half->qkv_post_rope(qg_.data(), kk_.data(), L, bufs->cos.data(),
+                            bufs->sin.data(), qh_);""",
+        """        qh_.resize((size_t)L * DQ);
+        proj->qkv_z_post(xn_.data(), L, w, kk_, vv_, qg_, [&](int tile_t, int rows) {
+            half->qkv_post_rope_slice(
+                qg_.data() + (size_t)tile_t * 2 * DQ,
+                kk_.data() + (size_t)tile_t * cpu_ref::q38::DKV,
+                rows,
+                bufs->cos.data() + (size_t)tile_t * cpu_ref::q38::ROPE_DIM,
+                bufs->sin.data() + (size_t)tile_t * cpu_ref::q38::ROPE_DIM,
+                qh_.data() + (size_t)tile_t * DQ);
+        });""",
+    )
+    replace_once(
+        pcpu,
+        """        // Both gate stages are pure and whole-window, and on the device path
+        // alpha and beta are dispatch *inputs* -- so they have to be ready
+        // before the first conv pass, not computed between the two host stages.
+        half->alpha_beta(xn_.data(), L, aa_, bb_);
+        PREFILL8_PROF_TICK("linear:alpha_beta");
+
+        half->gates(aa_.data(), bb_.data(), L, alpha_, beta_);
+        PREFILL8_PROF_TICK("linear:gates");
+
+        const size_t DV = (size_t)half->geometry().dv();
+        const size_t NV = (size_t)half->geometry().v_heads;
+
+        // ---- the projection and the recurrence, on three bitstreams ---------
+        // One pass for any window up to DN_WINDOW, which is every window this
+        // engine actually sees; the loop is what keeps a longer one on the
+        // device instead of handing it back. The projection is re-driven per
+        // pass because it writes straight into the conv's staging BO, and that
+        // BO is sized by the pass.
+        // The pass loop covers [0, L) with disjoint consecutive slices, so both
+        // of these are written in full and neither needs zeroing.
+        zz_  .resize((size_t)L * DV);
+        core_.resize((size_t)L * DV);
+        for (int t = 0; t < L; t += DN_WINDOW) {
+            const int n = (L - t) < DN_WINDOW ? (L - t) : DN_WINDOW;
+
+            proj->qkv_z_to_bo(xn_.data() + (size_t)t * D, n, w,
+                              dn->qkv_in(n), (size_t)dn->qkv_in_row(), zz_c_);
+            PREFILL8_PROF_TICK("linear:qkv_z");
+
+            dn->run(half, n, ssm->conv_w(),
+                    alpha_.data() + (size_t)t * NV,
+                    beta_ .data() + (size_t)t * NV, core_c_);
+            PREFILL8_PROF_TICK("linear:delta_net");
+
+            std::memcpy(zz_  .data() + (size_t)t * DV, zz_c_  .data(),
+                        (size_t)n * DV * sizeof(float));
+            std::memcpy(core_.data() + (size_t)t * DV, core_c_.data(),
+                        (size_t)n * DV * sizeof(float));
+        }
+
+        half->gated_rmsnorm(core_.data(), zz_.data(), L);
+        PREFILL8_PROF_TICK("linear:gated_rmsnorm");""",
+        """        const size_t DV = (size_t)half->geometry().dv();
+        const size_t NV = (size_t)half->geometry().v_heads;
+        alpha_.resize((size_t)L * NV);
+        beta_ .resize((size_t)L * NV);
+
+        if (L <= DN_WINDOW) {
+            proj->qkv_z_to_bo_overlap(
+                xn_.data(), L, w,
+                dn->qkv_in(L), (size_t)dn->qkv_in_row(), zz_,
+                [&](int tile_t, int rows) {
+                    half->alpha_beta_gates_slice(
+                        xn_.data() + (size_t)tile_t * D, rows, aa_, bb_,
+                        alpha_.data() + (size_t)tile_t * NV,
+                        beta_ .data() + (size_t)tile_t * NV);
+                });
+            PREFILL8_PROF_TICK("linear:qkv_z+alpha_beta");
+
+            dn->run(half, L, ssm->conv_w(), alpha_.data(), beta_.data(), core_);
+            PREFILL8_PROF_TICK("linear:delta_net");
+        } else {
+            zz_  .resize((size_t)L * DV);
+            core_.resize((size_t)L * DV);
+            for (int t = 0; t < L; t += DN_WINDOW) {
+                const int n = (L - t) < DN_WINDOW ? (L - t) : DN_WINDOW;
+                proj->qkv_z_to_bo_overlap(
+                    xn_.data() + (size_t)t * D, n, w,
+                    dn->qkv_in(n), (size_t)dn->qkv_in_row(), zz_c_,
+                    [&](int tile_t, int rows) {
+                        const size_t abs_t = (size_t)(t + tile_t);
+                        half->alpha_beta_gates_slice(
+                            xn_.data() + abs_t * D, rows, aa_, bb_,
+                            alpha_.data() + abs_t * NV,
+                            beta_ .data() + abs_t * NV);
+                    });
+                PREFILL8_PROF_TICK("linear:qkv_z+alpha_beta");
+
+                dn->run(half, n, ssm->conv_w(),
+                        alpha_.data() + (size_t)t * NV,
+                        beta_ .data() + (size_t)t * NV, core_c_);
+                PREFILL8_PROF_TICK("linear:delta_net");
+
+                std::memcpy(zz_  .data() + (size_t)t * DV, zz_c_  .data(),
+                            (size_t)n * DV * sizeof(float));
+                std::memcpy(core_.data() + (size_t)t * DV, core_c_.data(),
+                            (size_t)n * DV * sizeof(float));
+            }
+        }
+
+        half->gated_rmsnorm(core_.data(), zz_.data(), L);
+        PREFILL8_PROF_TICK("linear:gated_rmsnorm");""",
+    )
+
+    # 8. verify/npu/attn_layer.hpp: parallelize append_rows + ranged KV cache sync.
+    attn_h = engine / "verify/npu/attn_layer.hpp"
+    replace_once(
+        attn_h,
+        """#include "common/npu/fast_mtp4_runtime.hpp\"""",
+        """#include "common/host_par.hpp"
+#include "common/npu/fast_mtp4_runtime.hpp\"""",
+    )
+    replace_once(
+        attn_h,
+        """        for (int r = 0; r < n; r++) {
+            q38simd::f32_to_bf16(cache_.data() + t.k_at(seen_ + r),
+                                 k + (size_t)r * DKV, DKV);
+            q38simd::f32_to_bf16(cache_.data() + t.v_at(seen_ + r),
+                                 v + (size_t)r * DKV, DKV);
+        }
+        cache_.sync_to_device();""",
+        """        const size_t n_elems = (size_t)n * DKV;
+#pragma omp parallel for schedule(static) if (n_elems >= q38npu::host_par_min())
+        for (int r = 0; r < n; r++) {
+            q38simd::f32_to_bf16(cache_.data() + t.k_at(seen_ + r),
+                                 k + (size_t)r * DKV, DKV);
+            q38simd::f32_to_bf16(cache_.data() + t.v_at(seen_ + r),
+                                 v + (size_t)r * DKV, DKV);
+        }
+        if (n > 0) {
+            const size_t bytes = n_elems * sizeof(bf16);
+            cache_.sync_range_to_device_exact(t.k_at(seen_) * sizeof(bf16), bytes);
+            cache_.sync_range_to_device_exact(t.v_at(seen_) * sizeof(bf16), bytes);
+        }""",
+    )
 
 
 def main() -> None:
@@ -2253,6 +2780,7 @@ def main() -> None:
     patch_verify_cpu(engine)
     patch_mtp_draft(engine)
     patch_engine_cpp(engine)
+    patch_prefill_fast(engine)
     print("Applied FastMtp4 host patches successfully.")
 
 

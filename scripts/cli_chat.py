@@ -1,17 +1,17 @@
-"""Interactive multi-turn streaming terminal chat on the local Qwen3.5 NPU worker."""
+"""Interactive multi-turn streaming terminal chat with automatic MTP / L=1 NPU engine switching."""
 
 import argparse
 import json
-import os
 from pathlib import Path
+from queue import Queue
 import subprocess
 import sys
 from threading import Thread
 import time
-from queue import Queue
 
 from tokenizers.decoders import DecodeStream
 
+from engine_router import EngineSpec, resolve_engine
 from fast_tokenizer import load_chat_tokenizer
 
 
@@ -26,19 +26,64 @@ def read_worker(stream, queue):
     queue.put({"failed": "native worker exited"})
 
 
+def start_worker(spec: EngineSpec, model_dir: Path, model_name: str, context: int):
+    cmd = [
+        str(spec.runner.resolve()),
+        str(model_dir.resolve()),
+        str(spec.program_root.resolve()),
+        model_name,
+        "--worker",
+        str(context),
+    ]
+    print(
+        f"Loading [{spec.label}] (weights={model_dir.name}, runner={spec.runner.name}, progs={spec.program_root.name})... ~35s",
+        flush=True,
+    )
+    proc = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", env=spec.build_env(),
+    )
+    queue = Queue()
+    Thread(target=read_worker, args=(proc.stderr, queue), daemon=True).start()
+    ready = queue.get(timeout=180)
+    if not ready.get("ready"):
+        raise RuntimeError(f"worker failed to start: {ready}")
+    return proc, queue
+
+
+def stop_worker(proc):
+    if proc is None:
+        return
+    if proc.stdin:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 def main():
     repo_root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runner", type=Path, default=repo_root / ".build/onwx-npu-mtp-fast4/Release/onwx-npu.exe")
-    parser.add_argument("--model-dir", type=Path, default=repo_root / ".build/weights/Qwen3.5-9B-rebuilt-Q4NX")
+    parser.add_argument("--runner", type=Path, help="override MTP runner")
+    parser.add_argument("--program-root", type=Path, help="override MTP program root")
+    parser.add_argument("--plain-runner", type=Path, help="override non-MTP L=1 runner")
+    parser.add_argument("--plain-program-root", type=Path, help="override non-MTP L=1 program root")
+    parser.add_argument("--same-engine-greedy", action="store_true",
+                        help="stay on FastMtp4 binary even when draft=0")
+    parser.add_argument("--model-dir", type=Path, default=repo_root / ".build/weights/Qwen3.5-9B-flm-official-Q4NX")
     parser.add_argument("--tokenizer-dir", type=Path)
-    parser.add_argument("--program-root", type=Path, default=repo_root / ".build/source-programs-mtp-fast")
     parser.add_argument("--model-name", default="Qwen3.5-9B-NPU2")
     parser.add_argument("--context", type=int, default=4096)
     parser.add_argument("--max-tokens", type=int, default=512)
-    parser.add_argument("--draft", type=int, default=3, help="MTP draft depth (0 = greedy, 1..3 = FastMtp4)")
+    parser.add_argument("--draft", type=int, default=3, help="MTP draft depth (0=auto L=1 fast engine, 1..3=FastMtp4)")
     parser.add_argument("--draft-vocab", type=int, default=32768,
-                        help="Draft head vocab size (32768 for English/code speed, 248320 or 0 for full CJK drafting)")
+                        help="Draft head vocab size (32768 for English/code, 248320 or 0 for full CJK drafting)")
     parser.add_argument("--chunk-layers", type=int, default=16, help="verify runlist chunk layers (4..32 step 4)")
     parser.add_argument("--enable-thinking", action="store_true", help="enable Qwen3.5 <think> mode")
     parser.add_argument("--no-reuse-prefix", action="store_true", help="disable multi-turn prefix cache reuse")
@@ -52,51 +97,40 @@ def main():
     print("Loading tokenizer...", flush=True)
     tokenizer = load_chat_tokenizer(args.tokenizer_dir or args.model_dir)
 
-    env = {
-        **os.environ,
-        "ONWX_MTP_SHARED_HEAD": "1",
-        "ONWX_MTP_DRAFT": str(args.draft),
-        "ONWX_MTP_DRAFT_VOCAB": str(args.draft_vocab),
-        "ONWX_MTP_CHUNK_LAYERS": str(args.chunk_layers),
-    }
-    if args.no_fuse:
-        env["ONWX_MTP_NO_FUSE"] = "1"
-    if args.exact_verify:
-        env["ONWX_MTP_EXACT_VERIFY"] = "1"
-    if args.timing:
-        env["ONWX_MTP_TIMING"] = "1"
-    cmd = [
-        str(args.runner.resolve()),
-        str(args.model_dir.resolve()),
-        str(args.program_root.resolve()),
-        args.model_name,
-        "--worker",
-        str(args.context),
-    ]
-    print(
-        f"Loading NPU engine (draft={args.draft}, draft_vocab={args.draft_vocab}, "
-        f"chunk_layers={args.chunk_layers}, ctx={args.context})... ~35s",
-        flush=True,
-    )
-    proc = subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-        text=True, encoding="utf-8", errors="replace", env=env,
-    )
-    queue = Queue()
-    Thread(target=read_worker, args=(proc.stderr, queue), daemon=True).start()
-    ready = queue.get(timeout=180)
-    if not ready.get("ready"):
-        raise RuntimeError(f"worker failed to start: {ready}")
-
+    draft = args.draft
+    draft_vocab = args.draft_vocab
     max_tokens = args.max_tokens
     enable_thinking = args.enable_thinking
     reuse_prefix = not args.no_reuse_prefix
     stop_at_eos = not args.no_stop_at_eos
     system_prompt = args.system
 
+    def make_spec():
+        return resolve_engine(
+            repo_root=repo_root,
+            model_dir=args.model_dir,
+            model_name=args.model_name,
+            draft=draft,
+            draft_vocab=draft_vocab,
+            chunk_layers=args.chunk_layers,
+            shared_head=True,
+            no_fuse=args.no_fuse,
+            exact_verify=args.exact_verify,
+            timing=args.timing,
+            mtp_runner=args.runner,
+            mtp_program_root=args.program_root,
+            plain_runner=args.plain_runner,
+            plain_program_root=args.plain_program_root,
+            force_same_engine=args.same_engine_greedy,
+        )
+
+    active_spec = make_spec()
+    proc, queue = start_worker(active_spec, args.model_dir, args.model_name, args.context)
+
     print(
-        "Ready! 直接输入开始对话。\n"
-        "运行时命令: /max <N> | /think on|off | /cache on|off | /eos on|off | /system <文本> | /reset | /quit\n",
+        f"Ready! 当前引擎: {active_spec.label}\n"
+        "运行时命令: /mtp 0|1|2|3 | /vocab 32768|248320 | /max <N> | /think on|off | "
+        "/cache on|off | /eos on|off | /system <文本> | /reset | /quit\n",
         flush=True,
     )
     history = []
@@ -114,6 +148,31 @@ def main():
             if user_text == "/reset":
                 history = []
                 print("[已清空对话历史]\n", flush=True)
+                continue
+            if user_text.startswith("/mtp "):
+                new_draft = max(0, min(3, int(user_text.split(None, 1)[1])))
+                draft = new_draft
+                new_spec = make_spec()
+                if new_spec.profile_key() != active_spec.profile_key():
+                    print(f"[自动切换引擎: {active_spec.label} -> {new_spec.label}]", flush=True)
+                    stop_worker(proc)
+                    active_spec = new_spec
+                    proc, queue = start_worker(active_spec, args.model_dir, args.model_name, args.context)
+                    print(f"[切换完成: {active_spec.label}]\n", flush=True)
+                else:
+                    print(f"[当前已是 {active_spec.label}]\n", flush=True)
+                continue
+            if user_text.startswith("/vocab "):
+                draft_vocab = max(0, int(user_text.split(None, 1)[1]))
+                new_spec = make_spec()
+                if new_spec.profile_key() != active_spec.profile_key():
+                    print(f"[重新加载草稿词表: {new_spec.label}]", flush=True)
+                    stop_worker(proc)
+                    active_spec = new_spec
+                    proc, queue = start_worker(active_spec, args.model_dir, args.model_name, args.context)
+                    print(f"[切换完成: {active_spec.label}]\n", flush=True)
+                else:
+                    print(f"[已记录 draft_vocab={draft_vocab}（开启 MTP 时生效）]\n", flush=True)
                 continue
             if user_text.startswith("/max "):
                 max_tokens = max(1, int(user_text.split(None, 1)[1]))
@@ -173,13 +232,13 @@ def main():
                         t_first = now
                         prefill_s_live = max(1e-6, now - t_prefill_start)
                         prefill_tps_live = len(ids) / prefill_s_live
-                        print(f"[Prefill: {prefill_tps_live:.1f} tok/s ({prefill_s_live:.2f}s, {len(ids)} tok)]", flush=True)
+                        print(f"[{active_spec.label} | Prefill: {prefill_tps_live:.1f} tok/s ({prefill_s_live:.2f}s, {len(ids)} tok)]", flush=True)
                         print("AI> ", end="", flush=True)
                     else:
                         dec_tps_live = (gen - 1) / max(1e-6, now - t_first)
                         if sys.stdout.isatty():
                             sys.stdout.write(
-                                f"\033]0;Prefill {prefill_tps_live:.1f} tok/s | Decode {dec_tps_live:.2f} tok/s ({gen} tok)\007"
+                                f"\033]0;{active_spec.label} | Prefill {prefill_tps_live:.1f} | Decode {dec_tps_live:.2f} tok/s ({gen} tok)\007"
                             )
                     piece = decoder.step(tokenizer.backend_tokenizer, ev["token"])
                     if piece:
@@ -193,22 +252,15 @@ def main():
             acc = report.get("mtp_acceptance", 0.0) * 100.0
             eval_prompt = max(0, report["prompt_tokens"] - report["cached_prompt_tokens"])
             prefill_tps = (eval_prompt / report["prefill_s"]) if report["prefill_s"] > 0 else 0.0
+            acc_str = f" | MTP accept={acc:.1f}%" if active_spec.mode == "mtp" else " | MTP=off (L=1)"
             print(
-                f"\n[Prefill: {prefill_tps:.1f} tok/s ({report['prefill_s']:.2f}s, prompt={report['prompt_tokens']}, "
+                f"\n[{active_spec.label} | Prefill: {prefill_tps:.1f} tok/s ({report['prefill_s']:.2f}s, prompt={report['prompt_tokens']}, "
                 f"cached={report['cached_prompt_tokens']}) | "
-                f"Decode: {report['decode_tps']:.2f} tok/s ({report['decode_s']:.2f}s, out={report['completion_tokens']}) | "
-                f"MTP accept={acc:.1f}%]\n",
+                f"Decode: {report['decode_tps']:.2f} tok/s ({report['decode_s']:.2f}s, out={report['completion_tokens']}){acc_str}]\n",
                 flush=True,
             )
     finally:
-        if proc.stdin:
-            proc.stdin.close()
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        stop_worker(proc)
 
 
 if __name__ == "__main__":

@@ -20,7 +20,9 @@
     .metrics b { font-weight: 600; }
     .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; font-size: .85rem; padding: .6rem 0; border-bottom: 1px solid color-mix(in srgb, GrayText 35%, transparent); }
     .controls label { display: inline-flex; align-items: center; gap: .35rem; }
-    .controls input[type="number"] { width: 5rem; padding: .2rem .35rem; border: 1px solid GrayText; border-radius: .3rem; font: inherit; }
+    .controls select { padding: .2rem .35rem; border: 1px solid GrayText; border-radius: .3rem; font: inherit; background: Canvas; color: CanvasText; }
+    .controls input[type="number"] { width: 5.5rem; padding: .2rem .35rem; border: 1px solid GrayText; border-radius: .3rem; font: inherit; }
+    #contextLen { width: 6.4rem; }
     .controls input[type="text"] { flex: 1; min-width: 12rem; padding: .25rem .45rem; border: 1px solid GrayText; border-radius: .3rem; font: inherit; }
     form { position: sticky; bottom: 0; padding: .65rem 0 .25rem; background: Canvas; }
     textarea { box-sizing: border-box; width: 100%; padding: .85rem; border: 1px solid GrayText; border-radius: .65rem; resize: vertical; font: inherit; }
@@ -37,6 +39,30 @@
       <button id="clear" type="button">新对话</button>
     </header>
     <section class="controls" aria-label="生成参数">
+      <label>模式
+        <select id="mtpDraft">
+          <option value="3" selected>MTP draft=3 (FastMtp4)</option>
+          <option value="2">MTP draft=2 (FastMtp4)</option>
+          <option value="1">MTP draft=1 (FastMtp4)</option>
+          <option value="0">无 MTP (自动切 L=1 高速单行引擎)</option>
+        </select>
+      </label>
+      <label>草稿词表
+        <select id="draftVocab">
+          <option value="32768">32K (英文/代码最快)</option>
+          <option value="248320">248K 全词表 (中文/数学最快)</option>
+        </select>
+      </label>
+      <label title="支持 4096~16384（按 128 对齐），修改后下一条消息会自动重载 NPU 引擎（约 35s）">上下文
+        <input id="contextLen" type="number" min="4096" max="16384" step="128" list="contextPresets" value="4096">
+        <datalist id="contextPresets">
+          <option value="4096">
+          <option value="6144">
+          <option value="8192">
+          <option value="12288">
+          <option value="16384">
+        </datalist>
+      </label>
       <label>Max Tokens <input id="maxTokens" type="number" min="1" max="4096" value="512"></label>
       <label><input id="thinking" type="checkbox"> 思考模式</label>
       <label><input id="reusePrefix" type="checkbox" checked> 复用前缀缓存</label>
@@ -44,6 +70,8 @@
       <input id="systemPrompt" type="text" placeholder="可选 System 提示词（如：请用简洁中文回答）">
     </section>
     <section id="metrics" class="metrics" aria-live="polite">
+      <span>引擎：<b id="mEngine">--</b></span>
+      <span>上下文：<b id="mContext">--</b></span>
       <span>状态：<b id="mPhase">就绪</b></span>
       <span>Prefill：<b id="mPrefill">--</b></span>
       <span>Decode：<b id="mDecode">--</b></span>
@@ -62,11 +90,16 @@
     const status = document.getElementById('status');
     const messages = document.getElementById('messages');
     const clear = document.getElementById('clear');
+    const mtpDraftInput = document.getElementById('mtpDraft');
+    const draftVocabInput = document.getElementById('draftVocab');
+    const contextLenInput = document.getElementById('contextLen');
     const maxTokensInput = document.getElementById('maxTokens');
     const thinkingInput = document.getElementById('thinking');
     const reusePrefixInput = document.getElementById('reusePrefix');
     const stopAtEosInput = document.getElementById('stopAtEos');
     const systemPromptInput = document.getElementById('systemPrompt');
+    const mEngine = document.getElementById('mEngine');
+    const mContext = document.getElementById('mContext');
     const mPhase = document.getElementById('mPhase');
     const mPrefill = document.getElementById('mPrefill');
     const mDecode = document.getElementById('mDecode');
@@ -74,6 +107,36 @@
     const history = [];
     let model = '';
     let active = false;
+    let minContext = 4096;
+    let maxContext = 16384;
+    let activeContext = 4096;
+    let autoSwitch = true;
+
+    function normalizeContext(val) {
+      let n = parseInt(val, 10);
+      if (Number.isNaN(n)) n = activeContext;
+      n = Math.ceil(n / 128) * 128;
+      return Math.max(minContext, Math.min(maxContext, n));
+    }
+
+    function updateHeader(engineLabel, ctx) {
+      if (!model) return;
+      document.getElementById('model').textContent =
+        `${model} · ${engineLabel || ''} · ctx=${ctx}${autoSwitch ? ' · 自动切换' : ''}`;
+    }
+
+    function syncVocabEnabled() {
+      draftVocabInput.disabled = (parseInt(mtpDraftInput.value, 10) || 0) === 0;
+    }
+    mtpDraftInput.addEventListener('change', syncVocabEnabled);
+    contextLenInput.addEventListener('change', () => {
+      const ctx = normalizeContext(contextLenInput.value);
+      contextLenInput.value = String(ctx);
+      maxTokensInput.max = String(ctx);
+      if (!active && ctx !== activeContext) {
+        status.textContent = `上下文已设为 ${ctx}，发送下一条消息时将自动重载 NPU 引擎（约 35 秒）`;
+      }
+    });
 
     async function models() {
       try {
@@ -81,14 +144,35 @@
         if (!mRes.ok) throw new Error('无法获取模型列表');
         const data = await mRes.json();
         model = data.data[0].id;
-        let info = model;
+        let engineLabel = '';
         if (cRes.ok) {
           const cfg = await cRes.json();
+          if (cfg.min_context) minContext = cfg.min_context;
+          if (cfg.max_context) maxContext = cfg.max_context;
+          if (cfg.context) activeContext = normalizeContext(cfg.context);
+          autoSwitch = Boolean(cfg.auto_switch);
+          contextLenInput.min = String(minContext);
+          contextLenInput.max = String(maxContext);
+          contextLenInput.value = String(activeContext);
+          mContext.textContent = String(activeContext);
+          maxTokensInput.max = String(activeContext);
           if (cfg.default_max_tokens) maxTokensInput.value = cfg.default_max_tokens;
-          if (cfg.context) maxTokensInput.max = cfg.context;
-          info = `${model} · draft=${cfg.draft} · vocab=${cfg.draft_vocab} · chunk=${cfg.chunk_layers} · ctx=${cfg.context}`;
+          if (cfg.draft !== undefined) mtpDraftInput.value = String(cfg.draft);
+          if (cfg.draft_vocab !== undefined) {
+            const vStr = (cfg.draft_vocab <= 0 || cfg.draft_vocab >= 248320) ? '248320' : String(cfg.draft_vocab);
+            if ([...draftVocabInput.options].some(o => o.value === vStr)) draftVocabInput.value = vStr;
+          }
+          if (!cfg.has_mtp_weights) {
+            mtpDraftInput.value = '0';
+            mtpDraftInput.disabled = true;
+          }
+          syncVocabEnabled();
+          if (cfg.engine_label) {
+            engineLabel = cfg.engine_label;
+            mEngine.textContent = engineLabel;
+          }
         }
-        document.getElementById('model').textContent = info;
+        updateHeader(engineLabel, activeContext);
         send.disabled = false;
       } catch (error) {
         status.textContent = error.message;
@@ -105,8 +189,22 @@
 
     function updateMetrics(t) {
       if (!t) return;
+      if (t.engine_label) mEngine.textContent = t.engine_label;
+      if (t.context) {
+        if (t.phase !== 'loading') activeContext = t.context;
+        mContext.textContent = String(t.context);
+        updateHeader(t.engine_label || mEngine.textContent, t.context);
+      }
       if (t.phase === 'loading') {
-        mPhase.textContent = '加载模型中 (~35s)';
+        if (t.engine_changed && t.context_changed) {
+          mPhase.textContent = `切换引擎并调整上下文 (${t.context}) 中 (~35s)`;
+        } else if (t.context_changed) {
+          mPhase.textContent = `调整上下文 (${t.context}) 重载中 (~35s)`;
+        } else if (t.switched) {
+          mPhase.textContent = '切换引擎加载中 (~35s)';
+        } else {
+          mPhase.textContent = '加载模型中 (~35s)';
+        }
         mPrefill.textContent = '--';
         mDecode.textContent = '--';
         mAccept.textContent = '--';
@@ -124,22 +222,28 @@
         const cNote = t.cached_prompt_tokens > 0 ? `, 缓存 ${t.cached_prompt_tokens}` : '';
         mPrefill.textContent = `${t.prefill_tps.toFixed(1)} tok/s (${t.prefill_s.toFixed(2)}s${cNote})`;
         mDecode.textContent = `${t.decode_tps.toFixed(2)} tok/s (${t.decode_s.toFixed(2)}s)`;
-        mAccept.textContent = t.mtp_draft_depth > 0 ? `${(t.mtp_acceptance * 100).toFixed(1)}%` : '关闭';
+        mAccept.textContent = t.mtp_draft_depth > 0 ? `${(t.mtp_acceptance * 100).toFixed(1)}%` : '关闭 (L=1)';
       }
     }
 
     function formatTimings(t) {
       if (!t) return '';
-      if (t.phase === 'loading') return '正在加载 NPU 模型（首次约 35 秒）...';
-      if (t.phase === 'prefill') return `Prefill 中（${t.prompt_tokens} tok）...`;
+      const ctxTag = t.context ? ` · ctx=${t.context}` : '';
+      const eng = t.engine_label ? `[${t.engine_label}${ctxTag}] ` : '';
+      if (t.phase === 'loading') {
+        if (t.engine_changed && t.context_changed) return `${eng}正在切换引擎并调整上下文到 ${t.context}（约 35 秒）...`;
+        if (t.context_changed) return `${eng}正在重载 NPU 引擎以应用上下文 ${t.context}（约 35 秒）...`;
+        return t.switched ? `${eng}正在切换并加载 NPU 引擎（约 35 秒）...` : `${eng}正在加载 NPU 模型（首次约 35 秒）...`;
+      }
+      if (t.phase === 'prefill') return `${eng}Prefill 中（${t.prompt_tokens} tok）...`;
       if (t.phase === 'decode') {
         const dec = t.generated_tokens > 1 ? `${t.decode_tps.toFixed(2)} tok/s` : '...';
-        return `Prefill: ${t.prefill_tps.toFixed(1)} tok/s (${t.prefill_s.toFixed(2)}s) · 实时 Decode: ${dec} (${t.generated_tokens} tok)`;
+        return `${eng}Prefill: ${t.prefill_tps.toFixed(1)} tok/s (${t.prefill_s.toFixed(2)}s) · 实时 Decode: ${dec} (${t.generated_tokens} tok)`;
       }
       if (t.phase === 'done') {
         const cacheNote = t.cached_prompt_tokens > 0 ? `，缓存 ${t.cached_prompt_tokens}` : '';
         const mtpNote = t.mtp_draft_depth > 0 ? ` · MTP 命中 ${(t.mtp_acceptance * 100).toFixed(1)}%` : '';
-        return `Prefill: ${t.prefill_tps.toFixed(1)} tok/s (${t.prefill_s.toFixed(2)}s, ${t.prompt_tokens} tok${cacheNote}) · Decode: ${t.decode_tps.toFixed(2)} tok/s (${t.decode_s.toFixed(2)}s, ${t.completion_tokens} tok)${mtpNote}`;
+        return `${eng}Prefill: ${t.prefill_tps.toFixed(1)} tok/s (${t.prefill_s.toFixed(2)}s, ${t.prompt_tokens} tok${cacheNote}) · Decode: ${t.decode_tps.toFixed(2)} tok/s (${t.decode_s.toFixed(2)}s, ${t.completion_tokens} tok)${mtpNote}`;
       }
       return '';
     }
@@ -163,16 +267,24 @@
       try {
         const sys = systemPromptInput.value.trim();
         const reqMessages = [...(sys ? [{role: 'system', content: sys}] : []), ...history, request];
+        const ctxLen = normalizeContext(contextLenInput.value);
+        contextLenInput.value = String(ctxLen);
+        maxTokensInput.max = String(ctxLen);
         const maxTokens = Math.max(1, parseInt(maxTokensInput.value, 10) || 512);
+        const mtpDraft = parseInt(mtpDraftInput.value, 10);
+        const draftVocab = parseInt(draftVocabInput.value, 10);
         const response = await fetch('/v1/chat/completions', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({
             model,
             messages: reqMessages,
             max_tokens: maxTokens,
+            context_length: ctxLen,
             enable_thinking: thinkingInput.checked,
             reuse_prefix: reusePrefixInput.checked,
             stop_at_eos: stopAtEosInput.checked,
+            mtp_draft: Number.isNaN(mtpDraft) ? 3 : mtpDraft,
+            draft_vocab: Number.isNaN(draftVocab) ? 32768 : draftVocab,
             stream: true,
             temperature: 0,
             stream_options: {include_usage: true},

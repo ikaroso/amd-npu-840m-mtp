@@ -1,0 +1,283 @@
+{
+  "date": "2026-12-07",
+  "device": "AMD Ryzen AI 5 430 / XDNA2 Krackan / 16GB DDR5-5600 / Windows 11 Build 26300 / XRT 2.19.0",
+  "engine": "ONWX-OPEN-SOURCE auto-switch stack (L=1 Q4_K single-context for draft=0, FastMtp4 chunk_layers=16 for MTP)",
+  "workload": {
+    "prompt_tokens": 3072,
+    "completion_tokens": 800,
+    "context": 4096,
+    "temperature": 0.0,
+    "stop_at_eos": false,
+    "reuse_prefix": false
+  },
+  "scenarios": {
+    "qa": {
+      "name": "长文档技术 QA（中文文档 + 6 问综合推理）",
+      "language": "zh_in -> zh_out",
+      "prompt_tokens": 3072,
+      "input_sha256": "5724b3b9aac54b71394d7264821f8755914bea62ee741fd896f6739539a97503"
+    },
+    "translation": {
+      "name": "技术长文翻译（3K 中文长文 → 英文）",
+      "language": "zh_in -> en_out",
+      "prompt_tokens": 3072,
+      "input_sha256": "4860b91e9b9d041e1c331d055c60026d94424cf478fc5ed854cdcfb4812cfb10"
+    },
+    "math": {
+      "name": "高难度综合数学题（6 题完整推导：概率/数论/矩阵/博弈/优化）",
+      "language": "zh_math_in -> zh_math_out",
+      "prompt_tokens": 3072,
+      "input_sha256": "4590135d8e23c5aeda6bc2a89febdd6b6212968325161ae27ea42a2dc3e42b3c"
+    }
+  },
+  "results": {
+    "greedy": {
+      "engine_mode": "plain",
+      "engine_label": "单行高速引擎 (无MTP, L=1 Q4_K单上下文)",
+      "runner": ".build\\onwx-npu\\Release\\onwx-npu.exe",
+      "program_root": "source-programs-switch-test",
+      "auto_reason": "draft=0 -> L=1 fast engine",
+      "load_s": 35.71,
+      "draft": 0,
+      "draft_vocab": 0,
+      "scenarios": {
+        "qa": {
+          "prompt_tokens": 3072,
+          "completion_tokens": 800,
+          "prefill_s": 6.2146,
+          "prefill_tps": 494.32,
+          "decode_s": 66.8053,
+          "decode_tps": 11.96,
+          "wall_s": 73.0198,
+          "mtp_draft_depth": 0,
+          "mtp_cycles": 0,
+          "mtp_acceptance": 0.0,
+          "phases": {},
+          "output_preview": "基于提供的《星云-X2 边缘 NPU 推理平台 2026 年度架构评审与故障复盘报告》，以下是对文末 6 个问题的详细解答：\n\n### 1. 权重加载耗时分析与逐 Token 解码瓶颈\n\n**（1）单次读取完整主模型权重的耗时计算**\n\n根据第 1 章，系统双通道 DDR5-5600 的理论峰值带宽为 **89.6 GB/s**，实测 STREAM 拷贝有效带宽为 **62.4 GB/s**。\n根据第 2 章，磁盘上的主模型文件 `model.q4nx` 总计 **7.13 GB**。\n*注：题目要求按 Q4_K 约 5.5 GB 估算，此处以题目给定的 5.5 GB 为计算基准，若按文档原文 7.13 GB 计算结果会更大，但逻辑",
+          "decode_speedup_vs_greedy": 1.0,
+          "wall_speedup_vs_greedy": 1.0,
+          "matching_vs_greedy": 800,
+          "first_diff_vs_greedy": null,
+          "matching_vs_mtp_248k": 59,
+          "first_diff_vs_mtp_248k": 49
+        },
+        "translation": {
+          "prompt_tokens": 3072,
+          "completion_tokens": 800,
+          "prefill_s": 6.0418,
+          "prefill_tps": 508.46,
+          "decode_s": 66.8949,
+          "decode_tps": 11.94,
+          "wall_s": 72.9366,
+          "mtp_draft_depth": 0,
+          "mtp_cycles": 0,
+          "mtp_acceptance": 0.0,
+          "phases": {},
+          "output_preview": "I. The Memory Wall Dilemma in Edge Large Language Model Inference\n\nOver the past three years, the parameter scale and inference capabilities of large language models (LLMs) have evolved at an astonishing pace. However, as these models migrate from data centers to personal laptops and edge devices, the primary system bo",
+          "decode_speedup_vs_greedy": 1.0,
+          "wall_speedup_vs_greedy": 1.0,
+          "matching_vs_greedy": 800,
+          "first_diff_vs_greedy": null,
+          "matching_vs_mtp_248k": 186,
+          "first_diff_vs_mtp_248k": 70
+        },
+        "math": {
+          "prompt_tokens": 3072,
+          "completion_tokens": 800,
+          "prefill_s": 6.0427,
+          "prefill_tps": 508.38,
+          "decode_s": 66.8151,
+          "decode_tps": 11.96,
+          "wall_s": 72.8578,
+          "mtp_draft_depth": 0,
+          "mtp_cycles": 0,
+          "mtp_acceptance": 0.0,
+          "phases": {},
+          "output_preview": "以下是针对试卷中 6 道综合数学竞赛/工程应用题的完整推导过程与精确答案。\n\n---\n\n### 【第 1 题：推测解码期望与最优草稿深度】\n\n#### (1) 证明 $E[N]$ 公式并计算 $K=3, p=0.8$ 时的方差\n\n**推导过程：**\n\n1.  **概率分布分析**：\n    根据参考材料 1，随机变量 $N$ 的取值范围为 $\\{1, 2, \\dots, K+1\\}$。\n    -   对于 $m \\in \\{1, \\dots, K\\}$，事件 $N=m$ 表示前 $m-1$ 个草稿均被接受，第 $m$ 个草稿被拒绝。\n        概率为：$P(N=m) = p^{m-1}(1-p)$。\n    -   对于 $",
+          "decode_speedup_vs_greedy": 1.0,
+          "wall_speedup_vs_greedy": 1.0,
+          "matching_vs_greedy": 800,
+          "first_diff_vs_greedy": null,
+          "matching_vs_mtp_248k": 118,
+          "first_diff_vs_mtp_248k": 77
+        }
+      }
+    },
+    "mtp_32k": {
+      "engine_mode": "mtp",
+      "engine_label": "FastMtp4 (draft=3, 32K)",
+      "runner": ".build\\onwx-npu-mtp-fast4\\Release\\onwx-npu.exe",
+      "program_root": "source-programs-mtp-fast",
+      "auto_reason": "MTP enabled with model.mtp.q4nx",
+      "load_s": 34.55,
+      "draft": 3,
+      "draft_vocab": 32768,
+      "scenarios": {
+        "qa": {
+          "prompt_tokens": 3072,
+          "completion_tokens": 800,
+          "prefill_s": 9.1126,
+          "prefill_tps": 337.12,
+          "decode_s": 55.0531,
+          "decode_tps": 14.51,
+          "wall_s": 64.1657,
+          "mtp_draft_depth": 3,
+          "mtp_cycles": 417,
+          "mtp_acceptance": 0.305,
+          "phases": {
+            "prime_ms": 602.2,
+            "draft_ms": 8688.5,
+            "verify_ms": 45615.7,
+            "replay_ms": 10.7
+          },
+          "output_preview": "基于提供的《星云-X2 边缘 NPU 推理平台 2026 年度架构评审与故障复盘报告》，以下是对文末 6 个问题的详细解答：\n\n### 1. 权重加载耗时分析与解码瓶颈解释\n\n**（1）单次读取完整主模型权重的耗时计算**\n\n根据第 1 章数据，系统配置双通道 16 GB DDR5-5600 内存，**实测 STREAM 拷贝有效带宽为 62.4 GB/s**。\n根据第 2 章数据，磁盘上的主模型文件 `model.q4nx` 总计 **7.13 GB**。\n*注：题目要求按 Q4_K 约 5.5 GB 估算，此处以题目给定的 5.5 GB 为计算基准，若按文档原文 7.13 GB 计算则结果不同，此处严格遵循题目指令“按 Q4_K",
+          "decode_speedup_vs_greedy": 1.213,
+          "wall_speedup_vs_greedy": 1.138,
+          "matching_vs_greedy": 59,
+          "first_diff_vs_greedy": 49,
+          "matching_vs_mtp_248k": 800,
+          "first_diff_vs_mtp_248k": null
+        },
+        "translation": {
+          "prompt_tokens": 3072,
+          "completion_tokens": 800,
+          "prefill_s": 8.6419,
+          "prefill_tps": 355.48,
+          "decode_s": 40.6223,
+          "decode_tps": 19.67,
+          "wall_s": 49.2643,
+          "mtp_draft_depth": 3,
+          "mtp_cycles": 306,
+          "mtp_acceptance": 0.5359,
+          "phases": {
+            "prime_ms": 285.7,
+            "draft_ms": 6700.8,
+            "verify_ms": 33495.4,
+            "replay_ms": 5.9
+          },
+          "output_preview": "I. The Memory Wall Dilemma in Edge Large Language Model Inference\n\nOver the past three years, the parameter scale and inference capabilities of large language models (LLMs) have evolved at an astonishing pace. However, as these models migrate from data centers to personal laptops and edge devices, the primary system bo",
+          "decode_speedup_vs_greedy": 1.647,
+          "wall_speedup_vs_greedy": 1.481,
+          "matching_vs_greedy": 186,
+          "first_diff_vs_greedy": 70,
+          "matching_vs_mtp_248k": 800,
+          "first_diff_vs_mtp_248k": null
+        },
+        "math": {
+          "prompt_tokens": 3072,
+          "completion_tokens": 800,
+          "prefill_s": 8.6859,
+          "prefill_tps": 353.68,
+          "decode_s": 40.991,
+          "decode_tps": 19.49,
+          "wall_s": 49.6769,
+          "mtp_draft_depth": 3,
+          "mtp_cycles": 311,
+          "mtp_acceptance": 0.522,
+          "phases": {
+            "prime_ms": 284.9,
+            "draft_ms": 6653.9,
+            "verify_ms": 33917.0,
+            "replay_ms": 4.6
+          },
+          "output_preview": "以下是针对试卷中 6 道综合数学竞赛/工程应用题的完整推导过程与精确答案。\n\n---\n\n### 【第 1 题：推测解码期望与最优草稿深度】\n\n#### (1) 证明 $E[N]$ 公式并计算 $K=3, p=0.8$ 时的方差\n\n**推导过程：**\n根据参考材料 1，随机变量 $N$ 的取值范围为 $\\{1, 2, \\dots, K+1\\}$。\n概率分布定义为：\n- 对于 $m = 1, 2, \\dots, K$，第 $m$ 个候选被接受（即前 $m-1$ 个被接受，第 $m$ 个被拒绝），此时产出 $m$ 个 token。概率为 $P(N=m) = p^{m-1}(1-p)$。\n- 对于 $m = K+1$，意味着前 $K$ 个草",
+          "decode_speedup_vs_greedy": 1.63,
+          "wall_speedup_vs_greedy": 1.467,
+          "matching_vs_greedy": 118,
+          "first_diff_vs_greedy": 77,
+          "matching_vs_mtp_248k": 800,
+          "first_diff_vs_mtp_248k": null
+        }
+      }
+    },
+    "mtp_248k": {
+      "engine_mode": "mtp",
+      "engine_label": "FastMtp4 (draft=3, 全词表248K)",
+      "runner": ".build\\onwx-npu-mtp-fast4\\Release\\onwx-npu.exe",
+      "program_root": "source-programs-mtp-fast",
+      "auto_reason": "MTP enabled with model.mtp.q4nx",
+      "load_s": 34.131,
+      "draft": 3,
+      "draft_vocab": 248320,
+      "scenarios": {
+        "qa": {
+          "prompt_tokens": 3072,
+          "completion_tokens": 800,
+          "prefill_s": 9.2803,
+          "prefill_tps": 331.03,
+          "decode_s": 44.7076,
+          "decode_tps": 17.87,
+          "wall_s": 53.9878,
+          "mtp_draft_depth": 3,
+          "mtp_cycles": 282,
+          "mtp_acceptance": 0.6114,
+          "phases": {
+            "prime_ms": 613.1,
+            "draft_ms": 12698.5,
+            "verify_ms": 31258.6,
+            "replay_ms": 4.3
+          },
+          "output_preview": "基于提供的《星云-X2 边缘 NPU 推理平台 2026 年度架构评审与故障复盘报告》，以下是对文末 6 个问题的详细解答：\n\n### 1. 权重加载耗时分析与解码瓶颈解释\n\n**（1）单次读取完整主模型权重的耗时计算**\n\n根据第 1 章数据，系统配置双通道 16 GB DDR5-5600 内存，**实测 STREAM 拷贝有效带宽为 62.4 GB/s**。\n根据第 2 章数据，磁盘上的主模型文件 `model.q4nx` 总计 **7.13 GB**。\n*注：题目要求按 Q4_K 约 5.5 GB 估算，此处以题目给定的 5.5 GB 为计算基准，若按文档原文 7.13 GB 计算则结果不同，此处严格遵循题目指令“按 Q4_K",
+          "decode_speedup_vs_greedy": 1.494,
+          "wall_speedup_vs_greedy": 1.353,
+          "matching_vs_greedy": 59,
+          "first_diff_vs_greedy": 49,
+          "matching_vs_mtp_248k": 800,
+          "first_diff_vs_mtp_248k": null
+        },
+        "translation": {
+          "prompt_tokens": 3072,
+          "completion_tokens": 800,
+          "prefill_s": 8.6667,
+          "prefill_tps": 354.46,
+          "decode_s": 44.1009,
+          "decode_tps": 18.12,
+          "wall_s": 52.7677,
+          "mtp_draft_depth": 3,
+          "mtp_cycles": 278,
+          "mtp_acceptance": 0.6235,
+          "phases": {
+            "prime_ms": 291.1,
+            "draft_ms": 12746.8,
+            "verify_ms": 30924.4,
+            "replay_ms": 5.0
+          },
+          "output_preview": "I. The Memory Wall Dilemma in Edge Large Language Model Inference\n\nOver the past three years, the parameter scale and inference capabilities of large language models (LLMs) have evolved at an astonishing pace. However, as these models migrate from data centers to personal laptops and edge devices, the primary system bo",
+          "decode_speedup_vs_greedy": 1.518,
+          "wall_speedup_vs_greedy": 1.382,
+          "matching_vs_greedy": 186,
+          "first_diff_vs_greedy": 70,
+          "matching_vs_mtp_248k": 800,
+          "first_diff_vs_mtp_248k": null
+        },
+        "math": {
+          "prompt_tokens": 3072,
+          "completion_tokens": 800,
+          "prefill_s": 9.2673,
+          "prefill_tps": 331.49,
+          "decode_s": 37.5068,
+          "decode_tps": 21.3,
+          "wall_s": 46.7741,
+          "mtp_draft_depth": 3,
+          "mtp_cycles": 237,
+          "mtp_acceptance": 0.789,
+          "phases": {
+            "prime_ms": 548.4,
+            "draft_ms": 10757.0,
+            "verify_ms": 26069.4,
+            "replay_ms": 2.7
+          },
+          "output_preview": "以下是针对试卷中 6 道综合数学竞赛/工程应用题的完整推导过程与精确答案。\n\n---\n\n### 【第 1 题：推测解码期望与最优草稿深度】\n\n#### (1) 证明 $E[N]$ 公式并计算 $K=3, p=0.8$ 时的方差\n\n**推导过程：**\n根据参考材料 1，随机变量 $N$ 的取值范围为 $\\{1, 2, \\dots, K+1\\}$。\n概率分布定义为：\n- 对于 $m = 1, 2, \\dots, K$，第 $m$ 个候选被接受（即前 $m-1$ 个被接受，第 $m$ 个被拒绝），此时产出 $m$ 个 token。概率为 $P(N=m) = p^{m-1}(1-p)$。\n- 对于 $m = K+1$，意味着前 $K$ 个草",
+          "external_wall_s": 46.78,
+          "external_decode_tps": 21.3,
+          "decode_speedup_vs_greedy": 1.781,
+          "wall_speedup_vs_greedy": 1.558,
+          "matching_vs_greedy": 118,
+          "first_diff_vs_greedy": 77,
+          "matching_vs_mtp_248k": 800,
+          "first_diff_vs_mtp_248k": null
+        }
+      }
+    }
+  }
+}
